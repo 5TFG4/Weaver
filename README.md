@@ -114,29 +114,28 @@ npm run dev
 Run the same smoke flow as `.github/workflows/compose-smoke.yml` locally:
 
 ```bash
-scripts/ci/compose-smoke-local.sh
+scripts/ci/compose-smoke.sh
 ```
 
-Useful options:
+The script accepts no command-line options. Two environment variables change what it does:
 
 ```bash
-# keep db/backend/frontend up for debugging after success
-scripts/ci/compose-smoke-local.sh --keep-up
-
-# faster rerun if images are already built
-scripts/ci/compose-smoke-local.sh --no-build
-
 # override compose project name (default is weaver_smoke)
-COMPOSE_PROJECT_NAME=my_smoke scripts/ci/compose-smoke-local.sh
+COMPOSE_PROJECT_NAME=my_smoke scripts/ci/compose-smoke.sh
+
+# additionally prune dangling images during teardown (default 0)
+PRUNE_IMAGES=1 scripts/ci/compose-smoke.sh
 ```
 
 What this script does:
-- prepares `docker/.env` from `docker/example.env` (clears Alpaca keys for smoke)
+- copies `docker/example.env` to a **temporary** env file — the real `docker/.env` is never
+  written to — and blanks the four `ALPACA_*` key variables for the run
 - uses isolated compose project `weaver_smoke` by default (override with `COMPOSE_PROJECT_NAME`)
 - validates compose config and builds images
 - starts `db`, runs `alembic upgrade head`, then starts `backend/frontend`
 - checks `GET /api/v1/healthz` and frontend root page for HTTP 200
-- tears down the same smoke project with `down -v` (unless `--keep-up`)
+- tears the smoke project down with `down -v` on **every** exit — containers and their volumes do
+  not survive the run, so nothing you want to inspect may live in them
 
 ## Testing Notes (Important)
 
