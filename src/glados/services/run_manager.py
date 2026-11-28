@@ -28,6 +28,7 @@ from src.glados.clock.base import BaseClock, ClockTick
 from src.glados.clock.realtime import RealtimeClock
 from src.glados.exceptions import RunNotFoundError, RunNotStartableError
 from src.glados.schemas import RunCreate, RunMode, RunStatus
+from src.glados.task_utils import drain_pending_tasks
 from src.greta.greta_service import GretaService
 from src.greta.models import BacktestResult
 from src.marvin.strategy_loader import StrategyLoader
@@ -252,11 +253,11 @@ class RunManager:
 
         # 3. Drain pending tasks — tasks may spawn children (e.g.
         #    fetch_window → on_data_ready → handle_place_order).
-        #    Snapshot + explicit removal avoids set-mutation races.
-        while ctx.pending_tasks:
-            snapshot = list(ctx.pending_tasks)
-            await asyncio.gather(*snapshot, return_exceptions=True)
-            ctx.pending_tasks -= set(snapshot)
+        #    Returned errors are deliberately ignored, preserving the existing
+        #    behaviour that cleanup never changes a run's terminal state.  (Step
+        #    2 cancelled background_tasks only; pending_tasks failures are not
+        #    assumed to be cancellations — surfacing them is F-24, owned by D5.)
+        await drain_pending_tasks(ctx.pending_tasks)
 
         # 4-5. Unsubscribe (safe now — all tasks complete)
         await ctx.runner.cleanup()
@@ -535,11 +536,18 @@ class RunManager:
             )
 
             # 4. Wire tick handler
+            tick_errors: list[BaseException] = []
+
             async def on_tick(tick: ClockTick) -> None:
                 # a. Greta advances (processes orders, updates prices)
                 await greta.advance_to(tick.ts)
                 # b. Strategy processes tick (may emit events)
                 await runner.on_tick(tick)
+                # c. Await this tick's spawned work before the next tick is
+                #    emitted.  Without it, tick N+1 can run while tick N's
+                #    order handling is still in flight, so the outcome depends
+                #    on event-loop scheduling and DB commit latency.
+                tick_errors.extend(await drain_pending_tasks(ctx.pending_tasks))
 
             clock.on_tick(on_tick)
 
@@ -551,12 +559,9 @@ class RunManager:
             #    Tasks may spawn children (fetch_window → on_data_ready
             #    → handle_place_order).  Done-callbacks remove finished
             #    tasks from the set; loop exits when nothing remains.
-            drain_errors: list[BaseException] = []
-            while ctx.pending_tasks:
-                snapshot = list(ctx.pending_tasks)
-                results = await asyncio.gather(*snapshot, return_exceptions=True)
-                ctx.pending_tasks -= set(snapshot)
-                drain_errors.extend(r for r in results if isinstance(r, BaseException))
+            # Errors raised during a tick are carried forward so a failure in
+            # the middle of a run still decides its outcome.
+            drain_errors = tick_errors + await drain_pending_tasks(ctx.pending_tasks)
 
             clock_error = clock.error
             if clock_error is not None or drain_errors:

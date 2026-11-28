@@ -41,3 +41,26 @@ def spawn_tracked_task(
     if task_set is not None:
         task_set.add(task)
     return task
+
+
+async def drain_pending_tasks(task_set: set[asyncio.Task[Any]] | None) -> list[BaseException]:
+    """Await everything in ``task_set`` until it is empty, returning failures.
+
+    Spawned work can spawn more work (fetch_window -> on_data_ready ->
+    handle_place_order), so the loop repeats until nothing remains.  Snapshot
+    plus explicit removal avoids set-mutation races.
+
+    Limitation, recorded so callers do not over-trust the return value: a task
+    that finishes *before* a drain starts is removed from the set by its own
+    done-callback and its exception is only logged (F-24).  Draining more
+    often narrows that window; it does not close it.
+    """
+    errors: list[BaseException] = []
+    if task_set is None:
+        return errors
+    while task_set:
+        snapshot = list(task_set)
+        results = await asyncio.gather(*snapshot, return_exceptions=True)
+        task_set -= set(snapshot)
+        errors.extend(r for r in results if isinstance(r, BaseException))
+    return errors

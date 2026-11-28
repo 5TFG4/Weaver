@@ -2,10 +2,10 @@
 
 > Authoritative for the work order (D0…D5, then P2) and the gates below; it **supersedes the
 > M15→M16→M17 ordering** in `MILESTONE_PLAN.md`, which stays authoritative for history/counts.
-> Budget 217 lines, the value `wc -l` reports at this commit; restated whenever it changes rather
+> Budget 227 lines, the value `wc -l` reports at this commit; restated whenever it changes rather
 > than quietly exceeded. This stage grew it (203 → 216) for two reasons a reviewer demanded, not
 > because writing is fun: F-22 needed a named owning stage and the G-CI assertions needed recorded
-> output. History 150→190→200→203→217. Adding a line still means deleting one — the trade is now
+> output. History 150→190→200→203→217→227. Adding a line still means deleting one — the trade is now
 > recorded in the commit message instead of hidden. No sibling document.
 ## 0. Locked Decisions
 
@@ -45,6 +45,9 @@ Line-by-line on 2026-11-28 @ `fb68da8`. Corrected 2026-11-28 after external revi
 | F-19 | **A second, unbounded look-ahead channel**: the `FetchWindow` emitted from `on_data` is sent without a tick, so it carries no `as_of`, and the no-`as_of` branch returns the **whole bar cache sorted**, future bars included | `marvin/strategy_runner.py:155-161`, `greta/greta_service.py:285-286` | D3 |
 | F-20 | Placeholder values in `docker/example.env` are non-empty (`ALPACA_LIVE_API_KEY=your_api_key`) and `has_live_credentials` is just a non-empty test → copying the template reads as "live configured" | `docker/example.env:33-35`, `config.py:124-128` | G-PAPER |
 | F-21 | **A unit test reaches the broker**: `tests/unit/glados/services/test_event_pipeline.py::TestLiveFetchWindowClosedLoop` makes a real HTTP call through `alpaca/common/rest.py:201`, and the run logs `VedaService connect failed (mode=paper)` — this is one of the three D0 failures (the other two are F-22), and it is F-20 made visible | `baseline.md`, `glados/app.py:129` | D5 |
+| F-24 | **Fast-failing detached work is invisible, and a test leans on it.** `task_utils.py:30-38` discards a task from `ctx.pending_tasks` in its done-callback and only logs the exception, so anything finishing before a drain can never reach `drain_errors` (`run_manager.py:554-559`) — seen live: `AttributeError` swallowed, run still COMPLETED. `tests/fixtures/strategies.py:156` sends `side="buy"` as a plain `str` while `strategy_runner.py:216` reads `.value` (`StrategyAction` is a plain frozen dataclass, `base_strategy.py:38`, nothing coerces it), so every order from that fixture raises and vanishes, while `test_backtest_flow.py::test_backtest_processes_strategy_actions` asserts only status + 3 events — never an order or fill — and CI runs it (`backend-ci.yml:82`) | `task_utils.py:30-38`, `strategies.py:156`, `strategy_runner.py:216` | D5 |
+| F-25 | **`equity_curve` loses precision into the DB**: in-memory is `Decimal` (`greta_service.py:543`) but persistence writes `float(point[1])` (`run_manager.py:205-208`), so the stored curve the UI reads is not the curve the ledger computed | `run_manager.py:205-208` | D5 |
+| F-23 | **Backtest ids are `uuid4`**: with no `client_order_id` from the strategy (none of `src/marvin` sets one), Greta falls back to `f"backtest-{uuid4()}"` (`:345`) and `order_id = str(uuid4())` (`:399`, which is only the pending-order key and `orders.Placed` id — the id inside `fills` comes from `:345`, since `fill_simulator.py:63` assigns `order_id=intent.client_order_id`), so two correct runs have no comparable ids; P2 must fix **both** sites, not stop at `:345`. D2's G-DET compares them by relabeling instead | `greta_service.py:345,399`, `greta/models.py:48-57` | P2 |
 | F-22 | **Two tests fail on the resolved dependency set; which side is at fault is undiagnosed.** Observed: with `fastapi==0.165.0` (allowed by `requirements.txt:6`'s `>=0.109.0`) the tests' `[getattr(r,"path",None) for r in app.routes]` sees 8 `fastapi.routing._IncludedRouter` entries with no `.path`, so only the 4 docs routes are visible; reproduced outside pytest, and the routers *are* registered (`app.py:393-400`, `health.py:13`). **Not established**: whether the app regressed, the test introspection was always fragile, or both | `baseline.md`, `tests/unit/glados/test_app.py:63` | D5 item 4 |
 
 **Keep, do not rewrite**: immutable `Envelope`; per-run lifecycle/cleanup ordering
@@ -80,14 +83,23 @@ permanent test file. That is a statement about text I just wrote: it could only 
 itself failed, and it shows the trigger is configured, not that it fires. Run half **not met**: a real
 `main` push (not authorized) plus two named triggered runs in §5.
 
-**D2 · Determinism (~half day).** Do not enable backpressure. Move the pending-task drain into the
-tick handler — **mind the constraint the reviewer found**: the tick callback is wrapped in
-`asyncio.wait_for(..., timeout=30.0)` (`clock/base.py:66`, `backtest.py:121`), so a drain inside
-`on_tick` inherits that 30 s cap; decide whether to parameterize it or drive one tick per cycle from
-`run_manager`. Then delete the mechanism
+**D2 · Determinism (~half day, two commits).** Do not enable backpressure — `acknowledge()` only sets
+an event and awaits nothing, so routing the property through it means draining first plus a mechanism
+on top. Move the pending-task drain into the tick handler via one shared helper serving all three
+loops (`run_manager.py:256` stop path, `:550-556` final, and the new per-tick call). The 30 s callback
+timeout (`clock/base.py:66`, `backtest.py:121`) is **left untouched**: measured ~0.18 ms/tick in memory
+and ~4.9 ms/tick on Postgres, so the cap is 4–5 orders of magnitude away and parameterizing it from one
+host's numbers would only add host-dependent failure. Then delete the mechanism
 **including its residue** (`clock/backtest.py:55-57,80,97-108,132-148` — not just 97-108) and the
-3 tests that are its only callers (`tests/unit/glados/clock/test_backtest.py:360,393,446`).
-**Gate G-DET**: same config, 3 runs → byte-identical `fills` and `equity_curve`, on **both** event logs.
+3 tests that are its only callers (`tests/unit/glados/clock/test_backtest.py:360,393,446`). A per-tick drain **narrows** F-24 but does
+not close it: tasks finishing during an `await` inside the handler are discarded before the drain
+starts.
+**Gate G-DET**, re-registered after its own red-first rule failed: the no-jitter run was already 3/3
+identical on both legs, so it cannot separate old code from new and is demoted to a **regression
+guard** that must also report a non-zero fill count. **The deciding gate is the jitter control**: with
+the drain in place, the 0–4 ms control (`scratch/d0-baseline-20261128/d2/control.py`, red today at
+13/16/14 fills) must come out 3/3 identical on the ten-field relabeled projection; if it stays red, the
+drain does not deliver the property and D2 stops there.
 
 **D3 · Time semantics, redesigned not flipped (~half day).** `<=`→`<` **alone is wrong**: since
 fills already land on bar T+1's open (F-3), shifting the window left would make backtests fill one
@@ -174,21 +186,20 @@ network-cut drill, ending with an empty local↔exchange diff.
 
 ## 4. Deliberately Cut / Deferred
 
-M15-4…15-10, 15-12…15-17; M16-6…16-9; M17-8, 17-10…17-12; `PORTAINER_UI_RESEARCH.md`;
-`docs/archive` (1.5 MB) unmaintained; `TEST_COVERAGE.md:220-231` deleted not corrected;
-`events/offsets.py`'s `PostgresOffsetStore` deleted unless a relay lands in the same change; the
-backpressure mechanism (D2). F-10 stays deferred **until P2 has a working order flow** — repairing
-replay for a path that never worked optimizes a fiction. Convert `test_paper_flow.py:7-8`'s honest
-"orders are silently dropped" to `xfail` on F-1 rather than delete the record of it.
+M15-4…15-10, 15-12…15-17; M16-6…16-9; M17-8, 17-10…17-12; `PORTAINER_UI_RESEARCH.md`; `docs/archive`
+(1.5 MB) unmaintained; `TEST_COVERAGE.md:220-231` deleted not corrected; `PostgresOffsetStore` deleted
+unless a relay lands with it; the backpressure mechanism (D2). F-10 waits **until P2 has working order
+flow** — repairing replay for a path that never worked optimizes a fiction. Keep
+`test_paper_flow.py:7-8`'s honest comment as an `xfail` pointing at F-1 rather than delete the repo's
+only truthful record of it.
 
 ## 5. Measured Baseline and Honest Boundaries
 
-**D0, measured 2026-11-28** (CPython 3.13.11 via uv; throwaway `postgres:16` on `127.0.0.1:15599`,
-no volume, dev compose never started): lint **0** · migrations **0** · `backend-test.sh` **3 failed /
-1105 passed / 6 skipped, 89.39%** (gate 80) · same script without `DB_URL` **11 failed / 949 passed /
-61 skipped / 93 errors** · frontend **202/202** + eslint clean. The skips are
-`test_alpaca_paper.py` needing a real key; the failures are F-21/F-22 — so README's milestone log and
-`MILESTONE_PLAN.md` claim an **"all green" that is false**, left uncorrected as out of scope.
+**D0, measured 2026-11-28** (uv CPython 3.13.11; throwaway `postgres:16` on `127.0.0.1:15599`, no
+volume, dev compose untouched): lint 0 · migrations 0 · `backend-test.sh` **3 failed / 1105 passed /
+6 skipped, 89.39%** (gate 80) · without `DB_URL` **11 failed / 949 passed / 61 skipped / 93 errors** ·
+frontend **202/202** + eslint clean. Skips need a real key; failures are F-21/F-22 — README's milestone
+log and `MILESTONE_PLAN.md` claim an **"all green" that is false**.
 
 **D1, same day**: `compose-smoke.sh` ran once and **failed** — images built, `db` healthy, then the
 backend container could not start because this host's `/etc/timezone` is a **directory** while
@@ -207,10 +218,9 @@ D0 exactly" proves the freeze is **complete**, not that CI is reproducible. Repr
 need the runner image pinned; `alpaca-integration.yml:42,46` still installs unpinned
 `requirements.dev.txt`, so today's claim covers **backend-ci only**.
 
-**Still unverified**: `tests/e2e` and `tests/ci`; `TEST_COVERAGE.md`'s three hand-copied numbers;
-GitHub secrets and branch protection; whether `alpaca-integration` ever ran; the ≤50 mock-test
-estimate; G-PAPER's `PA` prefix (memory-based, check Alpaca docs); and the **G-CI run half** — no push
-authorized, no triggered runs.
+**Still unverified**: `tests/e2e` and `tests/ci`; `TEST_COVERAGE.md`'s three hand-copied numbers; GitHub
+secrets and branch protection; whether `alpaca-integration` ever ran; the ≤50 mock-test estimate;
+G-PAPER's `PA` prefix (memory-based, check Alpaca docs); the **G-CI run half** — no push, no runs.
 
 **Re-entry checklist**: `git log --oneline origin/main -5` → §0 plus the unmet gates → `bash
 scripts/ci/check-all.sh` (the README door is fixed; the smoke script itself fails only on this host) →
