@@ -2,6 +2,17 @@ name: Backend CI
 
 on:
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "src/**"
+      - "tests/**"
+      - "pyproject.toml"
+      - "weaver.py"
+      - "alembic.ini"
+      - "docker/backend/requirements*.txt"
+      - "scripts/ci/**"
+      - ".github/workflows/backend-ci.yml"
   pull_request:
     paths:
       - "src/**"
@@ -9,6 +20,8 @@ on:
       - "pyproject.toml"
       - "weaver.py"
       - "alembic.ini"
+      - "docker/backend/requirements*.txt"
+      - "scripts/ci/**"
       - ".github/workflows/backend-ci.yml"
 
 permissions:
@@ -48,11 +61,11 @@ jobs:
         uses: actions/cache@v5
         with:
           path: ~/.cache/pip
-          key: pip-${{ hashFiles('docker/backend/requirements.txt', 'docker/backend/requirements.dev.txt') }}
+          key: pip-${{ hashFiles('docker/backend/requirements.lock.txt') }}
           restore-keys: pip-
 
       - name: Install dependencies
-        run: pip install -r docker/backend/requirements.dev.txt
+        run: pip install -r docker/backend/requirements.lock.txt
 
       - name: Ruff lint check
         run: bash scripts/ci/backend-lint.sh ruff-check

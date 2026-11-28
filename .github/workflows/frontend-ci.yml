@@ -2,9 +2,16 @@ name: Frontend CI
 
 on:
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "haro/**"
+      - "scripts/ci/**"
+      - ".github/workflows/frontend-ci.yml"
   pull_request:
     paths:
       - "haro/**"
+      - "scripts/ci/**"
       - ".github/workflows/frontend-ci.yml"
 
 permissions:
