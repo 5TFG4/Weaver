@@ -30,7 +30,8 @@
 
 | Document                                                                                                 | Responsibility                                 | Rule                                               |
 | -------------------------------------------------------------------------------------------------------- | ---------------------------------------------- | -------------------------------------------------- |
-| [MILESTONE_PLAN.md](MILESTONE_PLAN.md)                                                                   | Current and upcoming milestone execution plan  | This is the authoritative milestone status         |
+| [RELIABILITY_PLAN.md](RELIABILITY_PLAN.md)                                                               | Verified defect index + current work order (P0→P3) | Supersedes the M15→M17 ordering; keep it under ~150 lines |
+| [MILESTONE_PLAN.md](MILESTONE_PLAN.md)                                                                   | Milestone history, status and test counts      | Authoritative for history, not for current ordering |
 | [archive/milestone-details/m8-fixes-improvements.md](archive/milestone-details/m8-fixes-improvements.md) | M8/M8-R detailed TDD/MVP execution plan        | Keep detailed tasks here, not in milestone summary |
 | [archive/milestone-details/m9-ci-pipeline.md](archive/milestone-details/m9-ci-pipeline.md)               | M9 CI pipeline detailed implementation plan    | Keep detailed tasks here, not in milestone summary |
 | [archive/milestone-details/m10-e2e-release.md](archive/milestone-details/m10-e2e-release.md)             | M10 E2E & Release detailed implementation plan | Keep detailed tasks here, not in milestone summary |

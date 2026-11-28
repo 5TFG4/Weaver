@@ -8,6 +8,10 @@
 > **Current State**: M7 ✅ Formally Closed · M8 ✅ Complete · M9 ✅ Complete · M10 ✅ Complete · M11 ✅ Complete · **M12 ✅ Complete** · **M12-B ✅ Complete** · **M13 ✅ Complete** · **M14 ✅ Complete**
 > **Tests (latest verified)**: 1114 backend + 202 frontend = 1316 passed (2026-04-13)
 > **Active Milestone**: **M15** (Navigation & Fixes) — not started
+> **Work order changed (2026-11-28)**: [RELIABILITY_PLAN.md](RELIABILITY_PLAN.md) supersedes the
+> M15 → M16 → M17 ordering below. A verified defect index found most M15 tasks to be polish while
+> the backtest produces no real numbers and strategy orders never leave the process. This file
+> remains authoritative for milestone history and test counts.
 > **Remaining Backlog**: E-3, R-1, R-2
 > **Planned**: ~~M13 (Backtest Results)~~ → ~~M14 (Live Monitoring)~~ → **M15 (Navigation & Fixes)** → M16 (Strategy Iteration) → M17 (Risk & Production)
 > **Completed**: All planned milestones (M5–M14), CI audit Waves 1–4, PR #15 merged, PR #16 (M11), PR #18 (M13)
