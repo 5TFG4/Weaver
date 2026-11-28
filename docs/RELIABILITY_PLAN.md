@@ -2,7 +2,7 @@
 
 > Authoritative for the work order (D0…D5, then P2) and the gates below; it **supersedes the
 > M15→M16→M17 ordering** in `MILESTONE_PLAN.md`, which stays authoritative for history/counts.
-> Budget 235 lines, the value `wc -l` reports at this commit; restated whenever it changes rather
+> Budget 238 lines, the value `wc -l` reports at this commit; restated whenever it changes rather
 > than quietly exceeded. This stage grew it (203 → 216) for two reasons a reviewer demanded, not
 > because writing is fun: F-22 needed a named owning stage and the G-CI assertions needed recorded
 > output. History 150→190→200→203→217→236. Adding a line still means deleting one — the trade is now
@@ -15,6 +15,7 @@
 | D-2 | Bursts, not velocity (gaps of 267 / 239 / 229 days). Every stage = one sitting, local, no secrets. | `git log` | Gates below |
 | D-3 | No Alpaca key at plan time. Everything before P2 is credential-free. | Owner | D4 uses a keyless public source |
 | D-4 | Do not quote any Sharpe/return produced before **G-DET**, **G-WINDOW**, **G-COST** pass. | F-3/F-4 | — |
+| D-6 | **No gate may claim a backtest produced orders or fills by pointing at `COMPLETED`** — it must assert the expected count itself. Expires when D5 closes F-24. | External review, 2026-11-28 | F-24; every gate in §2–§3 |
 | D-5 | No change lands without: 方案 → 计划 → external review of both → change → review of the diff; checkpoint review at stage boundaries. **A reviewer that does not answer is not approval.** | Owner, 2026-11-28 | `Reviewed-by: <reviewer> <verdict> <path>` in each commit message; stage verdicts in §5. Gate route is `claude-relay/claude-opus-5-5`, substituted by `openai-codex/gpt-6-astra` while that route is down — and additions from the substitute are treated as new requirements needing their own proof, because its bias is over-engineering |
 
 ## 1. Verified Defect Index
@@ -46,7 +47,7 @@ Line-by-line on 2026-11-28 @ `fb68da8`. Corrected 2026-11-28 after external revi
 | F-20 | Placeholder values in `docker/example.env` are non-empty (`ALPACA_LIVE_API_KEY=your_api_key`) and `has_live_credentials` is just a non-empty test → copying the template reads as "live configured" | `docker/example.env:33-35`, `config.py:124-128` | G-PAPER |
 | F-21 | **A unit test reaches the broker**: `tests/unit/glados/services/test_event_pipeline.py::TestLiveFetchWindowClosedLoop` makes a real HTTP call through `alpaca/common/rest.py:201`, and the run logs `VedaService connect failed (mode=paper)` — this is one of the three D0 failures (the other two are F-22), and it is F-20 made visible | `baseline.md`, `glados/app.py:129` | D5 |
 | F-24 | **Fast-failing detached work is invisible, and a test leans on it.** `task_utils.py:30-38` discards a task from `ctx.pending_tasks` in its done-callback and only logs the exception, so anything finishing before a drain can never reach `drain_errors` (`run_manager.py:564`, helper `task_utils.py:46-66`) — seen live: `AttributeError` swallowed, run still COMPLETED. `tests/fixtures/strategies.py:156` sends `side="buy"` as a plain `str` while `strategy_runner.py:216` reads `.value` (`StrategyAction` is a plain frozen dataclass, `base_strategy.py:38`, nothing coerces it), so every order from that fixture raises and vanishes, while `test_backtest_flow.py::test_backtest_processes_strategy_actions` asserts only status + 3 events — never an order or fill — and CI runs it (`backend-ci.yml:82`) | `task_utils.py:30-38`, `strategies.py:156`, `strategy_runner.py:216` | D5 |
-| F-25 | **`equity_curve` loses precision into the DB**: in-memory is `Decimal` (`greta_service.py:543`) but persistence writes `float(point[1])` (`run_manager.py:205-208`), so the stored curve the UI reads is not the curve the ledger computed | `run_manager.py:205-208` | D5 |
+| F-25 | **`equity_curve` loses precision into the DB**: in-memory is `Decimal` (`greta_service.py:543`) but persistence writes `float(point[1])` (`run_manager.py:205-208`), so the stored curve the UI reads is not the curve the ledger computed | `run_manager.py:205-208` | D3 |
 | F-23 | **Backtest ids are `uuid4`**: with no `client_order_id` from the strategy (none of `src/marvin` sets one), Greta falls back to `f"backtest-{uuid4()}"` (`:345`) and `order_id = str(uuid4())` (`:399`, which is only the pending-order key and `orders.Placed` id — the id inside `fills` comes from `:345`, since `fill_simulator.py:63` assigns `order_id=intent.client_order_id`), so two correct runs have no comparable ids; P2 must fix **both** sites, not stop at `:345`. D2's G-DET compares them by relabeling instead | `greta_service.py:345,399`, `greta/models.py:48-57` | P2 |
 | F-22 | **Two tests fail on the resolved dependency set; which side is at fault is undiagnosed.** Observed: with `fastapi==0.165.0` (allowed by `requirements.txt:6`'s `>=0.109.0`) the tests' `[getattr(r,"path",None) for r in app.routes]` sees 8 `fastapi.routing._IncludedRouter` entries with no `.path`, so only the 4 docs routes are visible; reproduced outside pytest, and the routers *are* registered (`app.py:393-400`, `health.py:13`). **Not established**: whether the app regressed, the test introspection was always fragile, or both | `baseline.md`, `tests/unit/glados/test_app.py:63` | D5 item 4 |
 
@@ -83,7 +84,7 @@ permanent test file. That is a statement about text I just wrote: it could only 
 itself failed, and it shows the trigger is configured, not that it fires. Run half **not met**: a real
 `main` push (not authorized) plus two named triggered runs in §5.
 
-**D2 · Determinism — DONE (`fa9aca8` + the deletion commit).** Drain moved into the tick handler via
+**D2 · Determinism — DONE (`fa9aca8`, `3332b8c`).** Drain moved into the tick handler via
 one helper used by all three loops; errors from tasks **still pending at a drain** are carried forward, while anything that fails faster than the drain sees it stays invisible (F-24, owned by D5) — the per-tick drain narrows that window and does not close it. The 30 s callback
 timeout was left untouched on measured grounds (~4.9 → ~6.3 ms/tick on Postgres). The backpressure
 mechanism and its residue are gone (`backtest.py` fields, `stop()`, the three methods, two `_tick_loop`
@@ -109,8 +110,10 @@ the chain agree: either (a) `ts` = bar open, windows expose only bars strictly b
 the next `advance_to` (keeps today's fill behaviour, drops the forming bar's `high/low/volume`); or
 (b) `ts` = bar close. Close F-19 as well: no `as_of` must never mean "unfiltered cache". Warm-up
 shortfall is **separate and pre-existing** (after (a) one extra tick, not `slow_period`).
-**Gate G-WINDOW**: every bar a strategy sees at tick T is finalized as of T, and the no-`as_of` path
-cannot return future bars — **the assertion fails on `main`**.
+**Gate G-WINDOW**: three assertions, each red on `main` before the change — every bar a strategy sees
+at tick T is finalized as of T; the no-`as_of` path cannot return future bars; and **the equity point at
+T uses only prices already known at T**, because marking on the forming bar is the same timestamp error
+as the window filter and the window half can pass without it.
 
 **D4 · Ingestion (~1 day).** One module: source payload → canonical `Bar` → `save_bars`. Unique
 `(symbol, timeframe, timestamp)` (`walle/models.py:101`) plus `ON CONFLICT DO NOTHING`
@@ -140,10 +143,10 @@ subtracts today).
 schema + UI (`greta/models.py:112,136`, `schemas.py:140,161`, `haro/src/api/types.ts:76,97,111`,
 `BacktestStatsCard.tsx:49`); **set** `bar_index` from its caller; fix F-9 so crypto stops returning an
 empty list posing as normal.
-**Item 4 — F-22**: two route tests can never pass on the resolved dependency set — a lying signal of
-exactly this stage's kind. Diagnose which layer is wrong and fix that layer, diagnosis and fix
-together (D1 tried to split them and the split orphaned the defect).
-**Gate G-TRUE**: nothing on screen silently fabricates — including a test that cannot fail; degraded
+**Item 4 — F-22**: two route tests can never pass on the resolved dependency set, and **the cause is
+undiagnosed**: if the app regressed these tests are telling the truth. Diagnose which side is wrong
+before believing either direction, then fix that layer — diagnosis and fix together (D1 tried to split them and the split orphaned the defect).
+**Gate G-TRUE**: nothing on screen silently fabricates, and no test passes by being unable to fail; degraded
 state is visible.
 **Deferred deliberately**: the `WEAVER_ALLOW_MOCKS` teardown — `conftest.py:57` defaults
 `veda_service = None`, so 9 candle + 23 order tests assert on mock output (≤50 with the mock adapter);
