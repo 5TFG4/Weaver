@@ -2,10 +2,10 @@
 
 > Authoritative for the work order (D0…D5, then P2) and the gates below; it **supersedes the
 > M15→M16→M17 ordering** in `MILESTONE_PLAN.md`, which stays authoritative for history/counts.
-> Budget 227 lines, the value `wc -l` reports at this commit; restated whenever it changes rather
+> Budget 235 lines, the value `wc -l` reports at this commit; restated whenever it changes rather
 > than quietly exceeded. This stage grew it (203 → 216) for two reasons a reviewer demanded, not
 > because writing is fun: F-22 needed a named owning stage and the G-CI assertions needed recorded
-> output. History 150→190→200→203→217→227. Adding a line still means deleting one — the trade is now
+> output. History 150→190→200→203→217→236. Adding a line still means deleting one — the trade is now
 > recorded in the commit message instead of hidden. No sibling document.
 ## 0. Locked Decisions
 
@@ -45,7 +45,7 @@ Line-by-line on 2026-11-28 @ `fb68da8`. Corrected 2026-11-28 after external revi
 | F-19 | **A second, unbounded look-ahead channel**: the `FetchWindow` emitted from `on_data` is sent without a tick, so it carries no `as_of`, and the no-`as_of` branch returns the **whole bar cache sorted**, future bars included | `marvin/strategy_runner.py:155-161`, `greta/greta_service.py:285-286` | D3 |
 | F-20 | Placeholder values in `docker/example.env` are non-empty (`ALPACA_LIVE_API_KEY=your_api_key`) and `has_live_credentials` is just a non-empty test → copying the template reads as "live configured" | `docker/example.env:33-35`, `config.py:124-128` | G-PAPER |
 | F-21 | **A unit test reaches the broker**: `tests/unit/glados/services/test_event_pipeline.py::TestLiveFetchWindowClosedLoop` makes a real HTTP call through `alpaca/common/rest.py:201`, and the run logs `VedaService connect failed (mode=paper)` — this is one of the three D0 failures (the other two are F-22), and it is F-20 made visible | `baseline.md`, `glados/app.py:129` | D5 |
-| F-24 | **Fast-failing detached work is invisible, and a test leans on it.** `task_utils.py:30-38` discards a task from `ctx.pending_tasks` in its done-callback and only logs the exception, so anything finishing before a drain can never reach `drain_errors` (`run_manager.py:554-559`) — seen live: `AttributeError` swallowed, run still COMPLETED. `tests/fixtures/strategies.py:156` sends `side="buy"` as a plain `str` while `strategy_runner.py:216` reads `.value` (`StrategyAction` is a plain frozen dataclass, `base_strategy.py:38`, nothing coerces it), so every order from that fixture raises and vanishes, while `test_backtest_flow.py::test_backtest_processes_strategy_actions` asserts only status + 3 events — never an order or fill — and CI runs it (`backend-ci.yml:82`) | `task_utils.py:30-38`, `strategies.py:156`, `strategy_runner.py:216` | D5 |
+| F-24 | **Fast-failing detached work is invisible, and a test leans on it.** `task_utils.py:30-38` discards a task from `ctx.pending_tasks` in its done-callback and only logs the exception, so anything finishing before a drain can never reach `drain_errors` (`run_manager.py:564`, helper `task_utils.py:46-66`) — seen live: `AttributeError` swallowed, run still COMPLETED. `tests/fixtures/strategies.py:156` sends `side="buy"` as a plain `str` while `strategy_runner.py:216` reads `.value` (`StrategyAction` is a plain frozen dataclass, `base_strategy.py:38`, nothing coerces it), so every order from that fixture raises and vanishes, while `test_backtest_flow.py::test_backtest_processes_strategy_actions` asserts only status + 3 events — never an order or fill — and CI runs it (`backend-ci.yml:82`) | `task_utils.py:30-38`, `strategies.py:156`, `strategy_runner.py:216` | D5 |
 | F-25 | **`equity_curve` loses precision into the DB**: in-memory is `Decimal` (`greta_service.py:543`) but persistence writes `float(point[1])` (`run_manager.py:205-208`), so the stored curve the UI reads is not the curve the ledger computed | `run_manager.py:205-208` | D5 |
 | F-23 | **Backtest ids are `uuid4`**: with no `client_order_id` from the strategy (none of `src/marvin` sets one), Greta falls back to `f"backtest-{uuid4()}"` (`:345`) and `order_id = str(uuid4())` (`:399`, which is only the pending-order key and `orders.Placed` id — the id inside `fills` comes from `:345`, since `fill_simulator.py:63` assigns `order_id=intent.client_order_id`), so two correct runs have no comparable ids; P2 must fix **both** sites, not stop at `:345`. D2's G-DET compares them by relabeling instead | `greta_service.py:345,399`, `greta/models.py:48-57` | P2 |
 | F-22 | **Two tests fail on the resolved dependency set; which side is at fault is undiagnosed.** Observed: with `fastapi==0.165.0` (allowed by `requirements.txt:6`'s `>=0.109.0`) the tests' `[getattr(r,"path",None) for r in app.routes]` sees 8 `fastapi.routing._IncludedRouter` entries with no `.path`, so only the 4 docs routes are visible; reproduced outside pytest, and the routers *are* registered (`app.py:393-400`, `health.py:13`). **Not established**: whether the app regressed, the test introspection was always fragile, or both | `baseline.md`, `tests/unit/glados/test_app.py:63` | D5 item 4 |
@@ -83,24 +83,25 @@ permanent test file. That is a statement about text I just wrote: it could only 
 itself failed, and it shows the trigger is configured, not that it fires. Run half **not met**: a real
 `main` push (not authorized) plus two named triggered runs in §5.
 
-**D2 · Determinism (~half day, two commits).** Do not enable backpressure — `acknowledge()` only sets
-an event and awaits nothing, so routing the property through it means draining first plus a mechanism
-on top. Move the pending-task drain into the tick handler via one shared helper serving all three
-loops (`run_manager.py:256` stop path, `:550-556` final, and the new per-tick call). The 30 s callback
-timeout (`clock/base.py:66`, `backtest.py:121`) is **left untouched**: measured ~0.18 ms/tick in memory
-and ~4.9 ms/tick on Postgres, so the cap is 4–5 orders of magnitude away and parameterizing it from one
-host's numbers would only add host-dependent failure. Then delete the mechanism
-**including its residue** (`clock/backtest.py:55-57,80,97-108,132-148` — not just 97-108) and the
-3 tests that are its only callers (`tests/unit/glados/clock/test_backtest.py:360,393,446`). A per-tick drain **narrows** F-24 but does
-not close it: tasks finishing during an `await` inside the handler are discarded before the drain
-starts.
-**Gate G-DET**, re-registered after its own red-first rule failed: the no-jitter run was already 3/3
-identical on both legs, so it cannot separate old code from new and is demoted to a **regression
-guard** that must also report a non-zero fill count. **The deciding gate is the jitter control**: with
-the drain in place, the 0–4 ms control (`scratch/d0-baseline-20261128/d2/control.py`, red today at
-13/16/14 fills) must come out 3/3 identical on the ten-field relabeled projection; if it stays red, the
-drain does not deliver the property and D2 stops there.
-
+**D2 · Determinism — DONE (`fa9aca8` + the deletion commit).** Drain moved into the tick handler via
+one helper used by all three loops; errors from tasks **still pending at a drain** are carried forward, while anything that fails faster than the drain sees it stays invisible (F-24, owned by D5) — the per-tick drain narrows that window and does not close it. The 30 s callback
+timeout was left untouched on measured grounds (~4.9 → ~6.3 ms/tick on Postgres). The backpressure
+mechanism and its residue are gone (`backtest.py` fields, `stop()`, the three methods, two `_tick_loop`
+branches), as are its three tests — plus `test_progress_increases_during_run` had to be rewritten,
+because it used backpressure merely to sample progress: deleting a mechanism can reach tests that are
+not about it.
+**G-DET (standing, not a one-off)**: 3 runs, no jitter → identical on **both** legs — all ten
+`SimulatedFill` fields in declaration order, the two uuid ids through **one shared** first-appearance
+relabel map (until F-23 lands), the full `equity_curve`, **and a non-zero fill count**; plus the 0–4 ms
+jitter control must stay 3/3 identical (it was the deciding gate: 13/16/14 red → green). **What it
+proves is self-consistency — same config, same result — not correctness**; three runs agreeing says
+nothing about whether the numbers are right. Reference tripwire for catching drift: the relabeled
+projection at `fa9aca8` hashes to `sha256` **prefix** `1dc752ea98493ed6` (first 16 hex chars of the SHA-256 of the canonical JSON — compare against a prefix, not a full digest; 4 fills + 48 equity points, 6 runs → 1 projection), and the projection itself is stored beside it at `scratch/d0-baseline-20261128/d2/projection_fa9aca8.json` so a later stage can diff what changed, not just learn that something did. Reproducing it needs the harness at `scratch/d0-baseline-20261128/d2/`, which is **not in
+the repo** — promoting those 530 lines into maintained code was considered and rejected as the larger
+cost, so if a later session cannot find them, this line is a memory, not a gate — and a stage that cannot run it records **gate not executed**, never a pass or an exemption.
+**Duty**: any stage touching `greta/`, `run_manager` or `clock/` runs G-DET + the jitter control + this
+hash, and must list every difference and attribute it to that stage's intended change — D3 will change
+this hash on purpose, and recording the new value is part of its gate.
 **D3 · Time semantics, redesigned not flipped (~half day).** `<=`→`<` **alone is wrong**: since
 fills already land on bar T+1's open (F-3), shifting the window left would make backtests fill one
 bar later than reality — pessimistic bias replacing optimistic bias. Choose one convention and make
@@ -217,6 +218,13 @@ hold`.
 D0 exactly" proves the freeze is **complete**, not that CI is reproducible. Reproducible CI would also
 need the runner image pinned; `alpaca-integration.yml:42,46` still installs unpinned
 `requirements.dev.txt`, so today's claim covers **backend-ci only**.
+
+**D2, measured 2026-11-28.** The pre-registered red-first check **failed**: with no jitter the old
+code was already 3/3 identical on both legs, so the gate could not distinguish old from new; the
+deciding gate moved to the 0–4 ms jitter control, **red before (fills 13/16/14) → 3/3 identical after**,
+and the no-jitter comparison became a regression guard that also requires a non-zero fill count (4).
+Suite after the deletion: **3 failed / 1102 passed / 6 skipped** — the baseline minus the three deleted
+tests, nothing new.
 
 **Still unverified**: `tests/e2e` and `tests/ci`; `TEST_COVERAGE.md`'s three hand-copied numbers; GitHub
 secrets and branch protection; whether `alpaca-integration` ever ran; the ≤50 mock-test estimate;
