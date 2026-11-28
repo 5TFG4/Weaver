@@ -2,11 +2,10 @@
 
 > Authoritative for the work order (D0…D5, then P2) and the gates below; it **supersedes the
 > M15→M16→M17 ordering** in `MILESTONE_PLAN.md`, which stays authoritative for history/counts.
-> Budget 238 lines, the value `wc -l` reports at this commit; restated whenever it changes rather
-> than quietly exceeded. This stage grew it (203 → 216) for two reasons a reviewer demanded, not
-> because writing is fun: F-22 needed a named owning stage and the G-CI assertions needed recorded
-> output. History 150→190→200→203→217→236. Adding a line still means deleting one — the trade is now
-> recorded in the commit message instead of hidden. No sibling document.
+> Budget 243 lines, the value `wc -l` reports at this commit; restated whenever it changes rather
+> than quietly exceeded. History 150→190→200→203→217→236→238→239. Adding a line still means deleting
+> one: D3's F-26 row is paid for by the stale growth narrative removed from this paragraph, recorded
+> here rather than in a commit message because D3's change ships uncommitted. No sibling document.
 ## 0. Locked Decisions
 
 | # | Decision | Given | Enforced by |
@@ -14,7 +13,7 @@
 | D-1 | **No funded live trading. Ever.** Alpaca **paper** only. | Owner, 2026-11-28 | §P2 gate **G-PAPER** (five layers; intent is not a control) |
 | D-2 | Bursts, not velocity (gaps of 267 / 239 / 229 days). Every stage = one sitting, local, no secrets. | `git log` | Gates below |
 | D-3 | No Alpaca key at plan time. Everything before P2 is credential-free. | Owner | D4 uses a keyless public source |
-| D-4 | Do not quote any Sharpe/return produced before **G-DET**, **G-WINDOW**, **G-COST** pass. | F-3/F-4 | — |
+| D-4 | Do not quote any Sharpe/return produced before **G-DET**, **G-WINDOW**, **G-COST** and **F-26**'s fill-timing assertion pass — a limit/stop strategy's Sharpe rests on the current bar's `low`/`high`, which G-COST alone does not cover. | F-3/F-4 | — |
 | D-6 | **No gate may claim a backtest produced orders or fills by pointing at `COMPLETED`** — it must assert the expected count itself. Expires when D5 closes F-24. | External review, 2026-11-28 | F-24; every gate in §2–§3 |
 | D-5 | No change lands without: 方案 → 计划 → external review of both → change → review of the diff; checkpoint review at stage boundaries. **A reviewer that does not answer is not approval.** | Owner, 2026-11-28 | `Reviewed-by: <reviewer> <verdict> <path>` in each commit message; stage verdicts in §5. Gate route is `claude-relay/claude-opus-5-5`, substituted by `openai-codex/gpt-6-astra` while that route is down — and additions from the substitute are treated as new requirements needing their own proof, because its bias is over-engineering |
 
@@ -48,6 +47,7 @@ Line-by-line on 2026-11-28 @ `fb68da8`. Corrected 2026-11-28 after external revi
 | F-21 | **A unit test reaches the broker**: `tests/unit/glados/services/test_event_pipeline.py::TestLiveFetchWindowClosedLoop` makes a real HTTP call through `alpaca/common/rest.py:201`, and the run logs `VedaService connect failed (mode=paper)` — this is one of the three D0 failures (the other two are F-22), and it is F-20 made visible | `baseline.md`, `glados/app.py:129` | D5 |
 | F-24 | **Fast-failing detached work is invisible, and a test leans on it.** `task_utils.py:30-38` discards a task from `ctx.pending_tasks` in its done-callback and only logs the exception, so anything finishing before a drain can never reach `drain_errors` (`run_manager.py:564`, helper `task_utils.py:46-66`) — seen live: `AttributeError` swallowed, run still COMPLETED. `tests/fixtures/strategies.py:156` sends `side="buy"` as a plain `str` while `strategy_runner.py:216` reads `.value` (`StrategyAction` is a plain frozen dataclass, `base_strategy.py:38`, nothing coerces it), so every order from that fixture raises and vanishes, while `test_backtest_flow.py::test_backtest_processes_strategy_actions` asserts only status + 3 events — never an order or fill — and CI runs it (`backend-ci.yml:82`) | `task_utils.py:30-38`, `strategies.py:156`, `strategy_runner.py:216` | D5 |
 | F-25 | **`equity_curve` loses precision into the DB**: in-memory is `Decimal` (`greta_service.py:543`) but persistence writes `float(point[1])` (`run_manager.py:205-208`), so the stored curve the UI reads is not the curve the ledger computed | `run_manager.py:205-208` | D3 |
+| F-26 | **Only the market-order-at-`open` fill is time-honest; the rest of the fill model reads the bar that is still forming.** `fill_at="close"` fills at the current bar's `close` and `"vwap"` at `(high+low+close)/3`, and `_limit_can_fill`/`_stop_triggered` decide from the current bar's `low`/`high` — prices that exist only after the tick that queued the order, so a limit/stop backtest is front-running its own trigger. F-3's "fill prices are honest" and D3's open-marking are narrowed to **market orders at the default `fill_at=open`** | `greta/fill_simulator.py:102-113`, `:115-125`, `:127-137` | D4b |
 | F-23 | **Backtest ids are `uuid4`**: with no `client_order_id` from the strategy (none of `src/marvin` sets one), Greta falls back to `f"backtest-{uuid4()}"` (`:345`) and `order_id = str(uuid4())` (`:399`, which is only the pending-order key and `orders.Placed` id — the id inside `fills` comes from `:345`, since `fill_simulator.py:63` assigns `order_id=intent.client_order_id`), so two correct runs have no comparable ids; P2 must fix **both** sites, not stop at `:345`. D2's G-DET compares them by relabeling instead | `greta_service.py:345,399`, `greta/models.py:48-57` | P2 |
 | F-22 | **Two tests fail on the resolved dependency set; which side is at fault is undiagnosed.** Observed: with `fastapi==0.165.0` (allowed by `requirements.txt:6`'s `>=0.109.0`) the tests' `[getattr(r,"path",None) for r in app.routes]` sees 8 `fastapi.routing._IncludedRouter` entries with no `.path`, so only the 4 docs routes are visible; reproduced outside pytest, and the routers *are* registered (`app.py:393-400`, `health.py:13`). **Not established**: whether the app regressed, the test introspection was always fragile, or both | `baseline.md`, `tests/unit/glados/test_app.py:63` | D5 item 4 |
 
@@ -97,7 +97,7 @@ relabel map (until F-23 lands), the full `equity_curve`, **and a non-zero fill c
 jitter control must stay 3/3 identical (it was the deciding gate: 13/16/14 red → green). **What it
 proves is self-consistency — same config, same result — not correctness**; three runs agreeing says
 nothing about whether the numbers are right. Reference tripwire for catching drift: the relabeled
-projection at `fa9aca8` hashes to `sha256` **prefix** `1dc752ea98493ed6` (first 16 hex chars of the SHA-256 of the canonical JSON — compare against a prefix, not a full digest; 4 fills + 48 equity points, 6 runs → 1 projection), and the projection itself is stored beside it at `scratch/d0-baseline-20261128/d2/projection_fa9aca8.json` so a later stage can diff what changed, not just learn that something did. Reproducing it needs the harness at `scratch/d0-baseline-20261128/d2/`, which is **not in
+projection at `fa9aca8` hashes to `sha256` **prefix** `1dc752ea98493ed6` (first 16 hex chars of the SHA-256 of the canonical JSON — compare against a prefix, not a full digest; 4 fills + 48 equity points, 6 runs → 1 projection), and the projection itself is stored beside it at `scratch/d0-baseline-20261128/d2/projection_fa9aca8.json` so a later stage can diff what changed, not just learn that something did. **D3 moved it on purpose**: the same 6 runs post-D3 hash to `f1d084bff80ca580` (projections at `scratch/d0-baseline-20261128/d3-gdet/projection_d3_{before,after}.json`; before == `1dc752ea98493ed6`, so the harness invocation is identical), same G-DET verdict GREEN on both legs, same 4 fills and 48 equity points, and every fill one bar later at `42110.000000000` because the window no longer hands the strategy its own forming bar. Reproducing it needs the harness at `scratch/d0-baseline-20261128/d2/`, which is **not in
 the repo** — promoting those 530 lines into maintained code was considered and rejected as the larger
 cost, so if a later session cannot find them, this line is a memory, not a gate — and a stage that cannot run it records **gate not executed**, never a pass or an exemption.
 **Duty**: any stage touching `greta/`, `run_manager` or `clock/` runs G-DET + the jitter control + this
@@ -134,8 +134,13 @@ granularity, misaligned timestamp, unconfirmed bar.
 currently passes neither, so slippage and commission are structurally 0 — see `greta/models.py:25-30`
 for the defaults); reject a buy that exceeds cash (`greta_service.py:492-496` only adds and
 subtracts today).
+Injected `initial_cash` also invalidates
+`test_run_manager_backtest.py::test_equity_curve_uses_timestamp_key_and_exact_decimal_string`, whose
+expected value currently comes from `GretaService.__init__`'s default (flagged at D3 review): take it
+from the run's config in the same change.
 **Gate G-COST**: a 5-bar hand-written backtest with `commission_bps=10` asserting
-`total_commission > 0` and the exact fill price; a buy-everything case cannot drive `_cash` negative.
+`total_commission > 0` and the exact fill price; a buy-everything case cannot drive `_cash` negative;
+plus **one limit/stop timing assertion covering F-26**.
 
 **D5 · Stop lying (~1 day, four items).** healthz → DB-only; new `/status` with
 `paper | mock | not_configured` (`tests/unit/glados/routes/test_health.py`, 4 tests, become

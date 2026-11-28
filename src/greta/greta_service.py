@@ -277,13 +277,25 @@ class GretaService:
             # Sort by timestamp and get last N bars up to as_of
             if as_of_str:
                 as_of = isoparse(as_of_str)
-                # Filter bars up to as_of time
+                # A bar's timestamp is its OPEN (ClockTick.ts, clock/base.py:29), so the
+                # bar that starts at `as_of` is still forming on this tick: its high, low
+                # and volume are not knowable yet.  Strictly-before is the whole
+                # difference between an honest window and F-3's one-bar lookahead.
                 available_bars = sorted(
-                    [b for b in symbol_bars.values() if b.timestamp <= as_of],
+                    [b for b in symbol_bars.values() if b.timestamp < as_of],
                     key=lambda b: b.timestamp,
                 )
             else:
-                available_bars = sorted(symbol_bars.values(), key=lambda b: b.timestamp)
+                # F-19 backstop: without as_of there is no honest cut to make, and the
+                # whole cache hands the strategy bars from after the current tick.  The
+                # real fix is at the source — StrategyRunner stamps the current tick's
+                # ts onto every FetchWindow it emits, including the on_data path.  This
+                # raise only stops a future caller from rediscovering F-19; F-24 keeps it
+                # invisible to the run, so it must not be relied on as the fix.
+                raise ValueError(
+                    f"backtest.FetchWindow for run {self._run_id} has no 'as_of'; "
+                    "refusing to answer with the whole bar cache (F-19)"
+                )
 
             # Take last N bars
             bars = available_bars[-lookback:] if len(available_bars) >= lookback else available_bars
@@ -534,11 +546,19 @@ class GretaService:
     # =========================================================================
 
     def _update_position_marks(self) -> None:
-        """Update all position market values with current prices."""
+        """Update all position market values with current prices.
+
+        The mark is the current bar's **open**, not its close: a bar's timestamp is its
+        open, so ``bar.open`` is the price that exists on the tick being simulated, while
+        ``bar.close`` is a number that only exists one bar later.  Marking with the close
+        put that phantom jump into the equity curve, drawdown and Sharpe, and it marked a
+        position bought at this bar's open below its own fill price whenever the bar
+        gapped down.  With the open, mark and fill share one price on the entry tick.
+        """
         for symbol, pos in self._positions.items():
             bar = self._current_bars.get(symbol)
             if bar:
-                pos.update_mark(bar.close)
+                pos.update_mark(bar.open)
 
     def _calculate_equity(self) -> Decimal:
         """Calculate total equity (cash + positions)."""

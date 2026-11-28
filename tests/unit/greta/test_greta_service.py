@@ -536,9 +536,13 @@ class TestGretaServicePositionTracking:
         await service_with_bars.advance_to(datetime(2024, 1, 1, 9, 32, tzinfo=UTC))
 
         pos = service_with_bars.positions["BTC/USD"]
-        # Entry ~42100 (9:31 open), marked to 9:32 bar close
-        # Expected profit: ~200-250 depending on slippage config
-        assert Decimal("150") < pos.unrealized_pnl <= Decimal("300")
+        # D3 (F-3): the mark is the 9:32 bar's **open** (42200), not its close (42350) — the
+        # close is a number that only exists one bar later, and marking with it inflated P&L
+        # by the bar's own range.  Derived from the PositionTracking fixture's bars, not from
+        # output: fill = 9:31 open 42100 (no slippage or commission configured here), mark =
+        # 9:32 open 42200, qty 1.0 → 42200 - 42100 = 100.  The old range (150, 300] encoded
+        # the close-marked value 42350 - 42100 = 250.
+        assert pos.unrealized_pnl == Decimal("100.0"), pos.unrealized_pnl
 
 
 class TestGretaServiceGetResult:
@@ -841,7 +845,13 @@ class TestGretaServiceTaskSetWiring:
         )
 
         envelope = MagicMock()
-        envelope.payload = {"symbol": "BTC/USD", "lookback": 5}
+        # as_of is a required input on FetchWindow (F-19); this test is about task-set
+        # wiring, so it supplies the input rather than asserting on the window.
+        envelope.payload = {
+            "symbol": "BTC/USD",
+            "lookback": 5,
+            "as_of": datetime(2024, 1, 1, 9, 31, tzinfo=UTC).isoformat(),
+        }
         envelope.corr_id = None
         envelope.id = "evt-1"
         envelope.run_id = "run-ts"

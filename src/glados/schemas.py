@@ -10,7 +10,7 @@ from datetime import datetime
 from enum import StrEnum
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_serializer, model_validator
 
 # =============================================================================
 # Enums
@@ -165,6 +165,31 @@ class BacktestStatsSchema(BaseModel):
     total_slippage: float = 0.0
 
 
+class EquityCurvePoint(BaseModel):
+    """One equity-curve point on its way out of the API.
+
+    Storage holds the exact number: ``RunManager._persist_result`` writes ``str(Decimal)``
+    and ``ResultRepository.get_by_run_id`` parses it back to ``Decimal`` (F-25).  This
+    boundary **rounds to float on purpose** — a chart axis, not a ledger — so the exact
+    value stays in the row and the wire type stays what the client already declares
+    (``haro/src/api/types.ts:114`` says ``equity: number``).  Losing digits *here* is the
+    convention; losing them in storage was the defect.
+    """
+
+    timestamp: datetime
+    equity: float
+
+    @field_serializer("timestamp")
+    def _as_stored_iso(self, value: datetime) -> str:
+        """Emit exactly the ISO string storage holds.
+
+        Pydantic's default renders UTC as ``...Z`` while the stored curve carries
+        ``...+00:00``; keeping the stored form means this change does not also move an
+        unrelated field on the wire.
+        """
+        return value.isoformat()
+
+
 class BacktestResultResponse(BaseModel):
     """Response body for GET /runs/{run_id}/results."""
 
@@ -179,7 +204,7 @@ class BacktestResultResponse(BaseModel):
     simulation_duration_ms: int
     total_bars_processed: int
     stats: BacktestStatsSchema
-    equity_curve: list[dict[str, Any]]
+    equity_curve: list[EquityCurvePoint]
     fills: list[dict[str, Any]]
 
 

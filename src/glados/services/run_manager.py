@@ -204,7 +204,11 @@ class RunManager:
                 "total_slippage": float(result.stats.total_slippage),
             },
             equity_curve=[
-                {"timestamp": point[0].isoformat(), "equity": float(point[1])}
+                # F-25: written as a string, not float(point[1]).  The curve is Decimal
+                # in memory and JSONB would otherwise store the float-collapsed digits,
+                # so the curve the UI reads would not be the curve the ledger computed.
+                # ResultRepository.get_by_run_id parses it back.
+                {"timestamp": point[0].isoformat(), "equity": str(point[1])}
                 for point in result.equity_curve
             ],
             fills=[

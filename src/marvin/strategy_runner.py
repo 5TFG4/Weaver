@@ -7,6 +7,7 @@ Mode-agnostic: doesn't know if backtest or live.
 
 import asyncio
 import logging
+from datetime import datetime
 from decimal import Decimal
 from typing import Any
 
@@ -53,6 +54,7 @@ class StrategyRunner:
         self._symbols: list[str] = []
         self._subscription_id: str | None = None
         self._task_set: set[asyncio.Task[Any]] | None = None
+        self._current_tick_ts: datetime | None = None
 
     @property
     def run_id(self) -> str | None:
@@ -121,6 +123,12 @@ class StrategyRunner:
         Args:
             tick: Clock tick with timestamp
         """
+        # F-19: remember which tick this runner is working on.  The on_data path has no
+        # tick argument of its own, and D2's per-tick drain (run_manager.py) finishes the
+        # task that data.WindowReady spawns before tick T+1 is emitted — so this is still
+        # tick T while on_data_ready runs.  Move that drain and as_of goes stale.
+        self._current_tick_ts = getattr(tick, "ts", None)
+
         actions = await self._strategy.on_tick(tick)
 
         for action in actions:
@@ -157,6 +165,8 @@ class StrategyRunner:
         actions = await self._strategy.on_data(data)
 
         for action in actions:
+            # No tick reaches this path, so _emit_fetch_window binds as_of to the tick
+            # this runner is still working on (F-19).
             await self._emit_action(action)
 
     async def _emit_action(self, action: StrategyAction, tick: Any = None) -> None:
@@ -180,16 +190,20 @@ class StrategyRunner:
         """
         Emit strategy.FetchWindow event.
 
+        The as_of is always attached: a window request without one makes Greta hand
+        back the whole bar cache (F-19), which is bars from after the current tick.
+
         Args:
             action: Fetch window action
-            tick: Optional clock tick for as_of timestamp
+            tick: Clock tick for as_of timestamp; falls back to the current tick
         """
         payload: dict[str, Any] = {
             "symbol": action.symbol,
             "lookback": action.lookback,
         }
-        if tick is not None and hasattr(tick, "ts"):
-            payload["as_of"] = tick.ts.isoformat()
+        as_of = tick.ts if tick is not None and hasattr(tick, "ts") else self._current_tick_ts
+        if as_of is not None:
+            payload["as_of"] = as_of.isoformat()
         envelope = Envelope(
             type="strategy.FetchWindow",
             payload=payload,
