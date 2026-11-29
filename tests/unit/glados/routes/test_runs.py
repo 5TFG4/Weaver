@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 
@@ -125,6 +126,116 @@ class TestCreateRunEndpoint:
         )
 
         assert response.status_code == 422
+
+
+class TestRunConfigKeyRefusal:
+    """P2-1 — an unaccepted run config key is a 400 at the API, not a stored-and-ignored key.
+
+    ``config`` is a free-form dict all the way down to the strategy, so "unknown key" is a
+    question about a *specific* strategy: the accepted set is the run keys plus the keys that
+    strategy declares.  The manager below therefore carries a loader with a schema —
+    production's ``PluginStrategyLoader`` always answers for a strategy that loads.
+    """
+
+    @staticmethod
+    def _manager_with_schema(app: FastAPI):  # noqa: ANN205 - fixture helper
+        from unittest.mock import AsyncMock, MagicMock
+
+        from tests.factories.runs import create_run_manager_with_deps
+
+        from src.marvin.strategy_meta import StrategyMeta
+
+        loader = MagicMock()
+        strategy = MagicMock()
+        strategy.initialize = AsyncMock()
+        strategy.on_tick = AsyncMock(return_value=[])
+        loader.load = MagicMock(return_value=strategy)
+        loader.get_meta = MagicMock(
+            return_value=StrategyMeta(
+                id="test",
+                class_name="TestStrategy",
+                config_schema={
+                    "type": "object",
+                    "properties": {
+                        "symbols": {"type": "array", "items": {"type": "string"}},
+                        "fast_period": {"type": "integer"},
+                    },
+                },
+            )
+        )
+        manager = create_run_manager_with_deps(strategy_loader=loader)
+        app.state.strategy_loader = loader
+        return manager
+
+    def test_typo_returns_400_with_the_accepted_keys(
+        self, client: TestClient, app: FastAPI
+    ) -> None:
+        """``slippage_bp`` (one s short) is refused, and the body lists what fits.
+
+        On main this returns 201 and the key is never read — the v1 §0 defect.
+        """
+        app.state.run_manager = self._manager_with_schema(app)
+
+        response = client.post(
+            "/api/v1/runs",
+            json={
+                "strategy_id": "test",
+                "mode": "paper",
+                "config": {"symbols": ["BTC/USD"], "slippage_bp": "10"},
+            },
+        )
+
+        assert response.status_code == 400, response.text
+        detail = response.json()["detail"]
+        assert "slippage_bp" in detail
+        for accepted in (
+            "slippage_bps",
+            "commission_bps",
+            "initial_cash",
+            "fill_at",
+            "fast_period",
+        ):
+            assert accepted in detail, f"accepted key {accepted!r} missing from: {detail}"
+
+    def test_strategy_parameter_is_accepted(self, client: TestClient, app: FastAPI) -> None:
+        """``fast_period`` belongs to the strategy, so it is not an unknown key.
+
+        This is the pair the refusal needs: a rule that only ever refuses a typo proves
+        nothing until a real strategy parameter gets through it.
+        """
+        app.state.run_manager = self._manager_with_schema(app)
+
+        response = client.post(
+            "/api/v1/runs",
+            json={
+                "strategy_id": "test",
+                "mode": "paper",
+                "config": {"symbols": ["BTC/USD"], "fast_period": 5, "initial_cash": "1000.00"},
+            },
+        )
+
+        assert response.status_code == 201, response.text
+
+    def test_unparsable_cost_returns_400(self, client: TestClient, app: FastAPI) -> None:
+        """``initial_cash="lots"`` fails on the request, not three ticks into the backtest."""
+        app.state.run_manager = self._manager_with_schema(app)
+
+        response = client.post(
+            "/api/v1/runs",
+            json={
+                "strategy_id": "test",
+                "mode": "backtest",
+                "config": {
+                    "symbols": ["BTC/USD"],
+                    "backtest_start": "2024-01-01T09:30:00+00:00",
+                    "backtest_end": "2024-01-01T09:35:00+00:00",
+                    "initial_cash": "lots",
+                },
+            },
+        )
+
+        assert response.status_code == 400, response.text
+        assert "initial_cash" in response.json()["detail"]
 
 
 class TestGetRunEndpoint:

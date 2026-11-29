@@ -2,11 +2,15 @@
 
 > Authoritative for the work order (D0…D5, then P2) and the gates below; it **supersedes the
 > M15→M16→M17 ordering** in `MILESTONE_PLAN.md`, which stays authoritative for history/counts.
-> Budget 374 lines — the value `wc -l` reports at this commit, restated whenever it changes rather
+> Budget 559 lines — the value `wc -l` reports at this commit, restated whenever it changes rather
 > than quietly exceeded (chain 150→190→200→203→217→236→254→276→299 as defects and stage records were
 > verified; →335→366; each increase was paid by deleting stale narrative, never by dropping a `file:line` —
 > except the P2-0 record, which adds 31 lines and deletes none on the owner's ruling of 2026-11-29, §5). Adding
-> a line still means deleting one. No sibling document.
+> a line still means deleting one, except where the owner has suspended that rule for a stage record: the
+> P2-1's two records add **184 lines and remove nothing but this sentence, which it restates in place**
+> (`git diff --numstat` 184/2 — the 2 are the two budget lines above, whose chain and rulings are carried
+> forward intact — `wc -l` 374→556), on the same instruction given in its task on 2026-11-29, §5.
+> No sibling document.
 ## 0. Locked Decisions
 
 | # | Decision | Given | Enforced by |
@@ -69,6 +73,8 @@ Line-by-line on 2026-11-28 @ `fb68da8`. Corrected 2026-11-28 after external revi
 | F-35 | **A limit order fills beyond its own bound**: `_get_base_price` returns `intent.limit_price` as the reference price and slippage is then added in the unfavourable direction, so a limit buy always fills **above** its limit and a limit sell always below. A limit is meant to be the worst acceptable price, not a reference to move past. Fix: cap at the bound (`min`/`max`), and keep the honest half of the trade-off — capping also means **no price improvement when a gap trades through the limit**, a pessimistic error we accept and document rather than pretend to fix | `greta/fill_simulator.py:98-101`, `:54-55` | P2-1 |
 | F-36 | **A stop ignores a gap through**: the same function returns `intent.stop_price` even when the bar opens beyond it, so a gap-up stop-buy fills at `stop + slippage` instead of `open + slippage` — optimistic in exactly the situation that costs money | `greta/fill_simulator.py:103-106` | P2-1 (same site as F-35's cap) |
 | F-37 | **`fill_at="worst"` does not do what its name says**: the branch returns `bar.open` under the comment `# Worst case would need to know side, skip for now`. A config option whose name promises a worst-case price must either compute one or be deleted — leaving it invites a backtest result to be described as conservative when nothing about it is. (The neighbouring `vwap` is a labelled `(high+low+close)/3` approximation, documented in place; noted here so nobody reads it as a volume-weighted price) | `greta/fill_simulator.py:114-119` | P2-1 |
+| F-38 | **Same-tick order determinism is only proven for one source**: the FIFO/queue fix makes insertion order equal event-log append order, and append order is deterministic only for orders appended from **a single strategy callback** (what G-DET leg 2 measures: one tick, one action list). Two concurrently running `on_data` tasks — a multi-symbol strategy, where each `data.WindowReady` spawns its own task — still race to append, so a same-tick cash refusal under that shape would follow scheduling again. Delivery order over **pooled** Postgres is also unmeasured: both G-DET legs run the no-pool setup at `app.py:88`. Red-first check when this is taken up: a **multi-symbol** seam control, same construction as `control_leg2.py` | `greta_service.py:_on_place_order` (its docstring states the scope); event-log append path | **P2-5** (named here; must close before any multi-symbol paper run) |
+| F-39 | **A malformed `PlaceOrder` payload was dropped with no trace at all** (`_on_place_order` returned on `KeyError`/`ValueError`) — F-24's shape: the strategy places an order, nothing happens, and nothing says why. **Partly closed in P2-1**: the branch now logs the run id and the error, which makes it debuggable. **Still open**: it is not a visible rejection to the consumer (no `orders.Rejected`, nothing on run status) | `greta_service.py:_on_place_order` (log added) | remaining half **P2-4** |
 | F-29 | **A version spec that does nothing**: `docker/e2e/Dockerfile:17` passes `playwright>=1.40.0 pytest-playwright>=0.5.0` unquoted, so the shell treats `>=` as a redirect — nothing is pinned (a measured build pulled 1.65.2) and the build writes junk files named `=1.40.0` and `=0.5.0`. Found while fixing F-28; deliberately not fixed there, because D1b was approved as two changes | e2e build log `d4-ingest/e2e-build_d1b_20261129.log` | D5 |
 | F-28 | **E2E image build fails**: the bundled Playwright node needs `libatomic.so.1` since 1.65 ([official
 note](https://github.com/microsoft/playwright/blob/main/docs/src/intro-python.md)); it is missing from
@@ -369,6 +375,185 @@ range query, and a stale historical range is a legitimate answer); §1's F-6 row
 `app.py:227-231`/`market_data_service.py:48`, which are now historical addresses. Budget restated below:
 this record **adds** 30 lines here and one more in the budget restatement — 31 in total, none deleted — on the
 owner's instruction of 2026-11-29 in the P2-0 task ("不要删任何已有内容来腾地方"), which suspends that rule here.
+
+### P2-1 — real costs, a cash limit that binds, and fill visibility (2026-11-29)
+
+**F-35 / F-36 / F-37 (`greta/fill_simulator.py`).**  A LIMIT fill is clamped to its own bound
+(`_cap_to_limit_bound`, called inside `simulate_fill`); MARKET and STOP are exempt by
+construction and the comment says why — a limit's bound is the worst acceptable price, a stop
+is a trigger with no price promise, so its unfavourable slip is kept.  Measured with 5 bps
+slip / 10 bps commission: limit buy 41000.00 → **41000.00**, not the 41020.50 the old code
+booked; limit sell 43000.00 → **43000.00**, not 42978.50; stop buy at 100.00 → **100.05** with
+commission 0.2001 **unchanged**, i.e. the cap does not soften a stop.  Recorded slippage is
+recomputed *after* the cap (`abs(fill_price - base) * qty`), otherwise `stats.total_slippage`
+bills a charge the cap removed.  The accepted pessimistic half is written at the site: because
+`market_ref` for a limit *is* the limit, a bar gapping through it earns no price improvement —
+a buy limit at 100.00 on a bar lowing at 95.00 still pays 100.00, pinned by
+`test_gap_through_a_limit_gets_no_price_improvement`.  F-36: a stop the bar opens beyond takes
+the open as its reference — gap-up stop buy, stop 100.00 / open 105.00 → **105.0525** where the
+old code booked 100.05, and gap-down stop sell (stop 100.00 / open 95.00) → **94.9525**; a stop
+inside the bar still fills at the stop (100.05), which is the assertion that keeps F-36 from
+becoming "always the open".  F-37: **computed, not deleted** — `"worst"` now returns the bar's
+high for a buy and its low for a sell (102.00 / 98.00 on the fixture bar, 102.051 with slip);
+deleting the branch would have left any stored `fill_at="worst"` falling through to the open,
+which is the store-it-and-ignore-it defect this repo spent D0-D5 removing.
+
+**Costs and principal reach the ledger (`glados/services/run_manager.py`).**  `parse_run_costs`
+reads `initial_cash / slippage_bps / commission_bps / fill_at` out of `run.config` and the
+construction site (was `:519-524`, passing neither argument) now hands `GretaService` a real
+`FillSimulationConfig` and `initial_cash`.  **No column, no migration** — they ride the existing
+`RunRecord.config` JSONB.  An empty config still yields `FillSimulationConfig()` and 100000
+(pinned by `test_an_empty_config_falls_back_to_the_pre_p2_values`, because silently repricing
+every stored run would be worse than the bug).  End to end through the production path:
+`slippage_bps/commission_bps = 10` on a 110.00 open → fill **110.11**, commission 0.11011,
+equity curve `1000.00 / 999.77989 / 1009.77989`; `fill_at="close"` from the run config prices
+the same order at **111.111** against 110.11, which is the proof the `close` branch stopped
+being dead code.  Three fills, hand-computed curve (10 bps, qty 10, opens 100/110/120/130):
+`100000.00 / 99997.7989 / 100096.5995 / 100145.30015`, matched digit for digit, no rounding
+anywhere in the chain.
+
+**Unknown run keys refused at the API.**  `_reject_unknown_config_keys` runs in `create()` and
+`routes/runs.py` maps `ValueError` → **400** (a `config_schema` violation had been falling out
+as a 500, reporting a caller mistake as a server one).  Accepted = `RUN_CONFIG_KEYS` ∪ the
+strategy's own `config_schema` properties, so `fast_period=7` passes end to end and reaches
+`strategy.initialize` while `slippage_bp` is refused with the accepted list in the message.
+Stated limit, deliberate: a loader answering no `config_schema` makes the check inert — the
+same knowledge the jsonschema validation beside it needs; being silently stricter there is
+exactly the `fast_period` bug (review MF2) wearing a different hat.
+
+**Cash (`greta/greta_service.py`).**  `_required_cash` (buy: notional + commission; sell: 0,
+because nothing here is constrained by a position — no short check exists to feed) is compared
+against `_cash - _reserved_cash` at **decision** time, so a buy the run cannot pay for emits
+`orders.Rejected` naming cost, spendable, cash and reservation, and is dropped from pending.
+`_apply_fill` no longer has the field to run negative through.
+
+**D-12 visibility (`fill_consumes_bar_range` + a deferred queue).**  The axis is *what the
+decision consumed*, not the order type: only a fill priced from `bar.open` alone is visible on
+its own tick; anything reading `high`/`low`/`close` — LIMIT, STOP, and a MARKET at
+`close`/`vwap`/`worst` — lands at the top of the next `advance_to`, before any new decision and
+before the strategy's turn.  Measured: market-at-open cash 99890.00 and equity 100000.00 on the
+fill tick; limit 108.00 invisible at T1 and visible at T2 with its own `timestamp` still T1;
+`fill_at="close"` market order deferred (111.00, cash 99889.00).  Cash is **reserved at decision
+time**, so a deferred fill cannot be double-spent, and the order stays in `pending_orders` for
+the strategy's purposes throughout the window.  Processing order is documented as FIFO at the
+iteration site (`_pending_orders` is a dict, and cash is finite): queueing `lim-1` then `mkt-2`
+against 1000.00 fills the first and refuses the second because 990.00 > 892.00 of spendable —
+the refusal is FIFO's doing, and the test says so.  `finalize()` lands whatever is still in
+flight **before** `get_result()` and re-marks the closing equity point instead of appending one
+(a fourth point on a three-tick run would invent a return period and change
+`total_bars_processed`); `run_manager` calls it immediately before capturing the result.  No
+cancel path was built to be tested — `src/greta/` has none, and v6 cut that scope; a comment at
+the deferral site states what a cancel arriving after a decision must do if one is ever added.
+
+**The nine zero-cost locks, converted, none deleted.**  Full-suite blast radius of the code
+change was **one** named test: `test_greta_service.py::test_limit_order_fills_when_price_reached`
+went red `assert 0 == 1` (D-12 defers a limit).  It now carries 5 bps / 10 bps and hand-derived
+numbers — fill **41900.00** not 41920.95, commission 41.90, recorded slippage 0, cash 58058.10 —
+plus the extra tick.  The other eight stayed green and were converted anyway, because a green
+that production could not have contradicted proves nothing: `test_run_manager_backtest.py`
+stopped deriving expected equity from `inspect.signature(GretaService.__init__)` and asserts the
+run's own declared `initial_cash` "1234.56"; `test_models.py`'s zero defaults are now described
+as the *declared* fallback rather than the only reachable values; `test_fill_simulator.py`'s
+`default_config` writes its zeros out and its two LIMIT price tests were given real costs (the
+buy must read 41000.00 / commission 41.00 / slippage 0, the sell 43000.00 / 43.00 / 0 — at zero
+they could not tell a capped fill from an uncapped one); `test_time_semantics.py`'s fixture
+declares its zeros and keeps the market-at-open hand test green, which is now also the guard
+that D-12 is not a blanket one-bar delay; `test_greta_service.py`'s stats fixture trades with 10
+bps both ways, so the three round trips are **+9.58001 / -10.40001 / +5.580006** (still 2W/1L)
+with commissions 0.619994 and slippage 0.62 pinned — fields a report prints and nothing had ever
+asserted.
+
+**Gates**: suite with DB **1309 passed / 0 failed / 6 skipped, coverage 91.13%**; lint **exit 0**
+(6 files reformatted, all of them files this stage touched, no repo-wide run); **mypy Success /
+84 files**.  **G-DET unchanged at `ec8e0f69b5b3ddf7`** — both legs GREEN 3/3, jitter control
+GREEN, and `p2b-gdet/projection_p2b.json` is **byte-identical** to `p2a-gdet/projection_p2a.json`
+(`cmp` empty).  Attribution for why it did not move, rule by rule: the fixture places MARKET
+orders only, so F-35's cap and F-36's gap rule are never reached; `fill_at` is `"open"`, so F-37
+and every deferred branch are; its config names no cost keys, so `parse_run_costs` returns the
+same zeros and 100000 it returned before; its loader (`MockStrategyLoader`) answers no
+`config_schema`, so the key refusal is inert by design; four fills of qty 0.5 against 100000
+never bind the cash rule; and MARKET-at-open consumes only `bar.open`, so nothing is deferred
+and `finalize()` re-marks the last point to the value it already had.
+
+**Not done / not proven**: `min_commission` is still not a run key (dataclass-only, no request
+path sets it); a sell reserves no position delta because no position limit exists to reserve
+against — the comment says where it goes when one does; the key refusal is inert for any loader
+that produces no schema, so a harness loader accepts anything (documented, not theoretical); the
+deferral window is exactly one tick and `TimeInForce` expiry is untouched; F-35's no-price-
+improvement half is accepted, not fixed; F-31 (the fixture that reaches the network — an
+`alpaca … "unauthorized."` line still shows up in `test_runs.py` output) was left alone by
+instruction, as its own small commit; `/healthz` gained no dependency, and no DB column or
+migration was written.  Budget restated below: the two records here are **114 + 63 lines** and this edits the
+budget sentence in place, deleting nothing, on the owner's instruction of 2026-11-29 in the P2-1
+task ("预算行按 wc -l 如实重述，不许删任何已有内容腾地方"), which continues the P2-0 suspension of
+the add-one-delete-one rule.  Measured, not estimated: `git diff --numstat` for this file is
+**184 added / 2 removed** — the 2 being the budget sentence above, restated in place with its
+chain and rulings carried forward — and `wc -l` reads **556** where it read 374 at P2-0's record.
+
+### P2-1 review round 2 — FIFO gets its own gate, and a label that tells the truth (2026-11-29)
+
+One MUST-FIX, one condition, one small fix. Measured, all three.
+
+**MUST-FIX — the refusal depends on arrival order, so arrival order is now measured.** G-DET
+gained a second leg (`p2b-gdet/det_leg2.py`, `gdet_leg2.py`, `control_leg2.py`,
+`make_projection_leg2.py`; leg 1's scripts untouched and its artifacts only regenerated by the
+post-fix re-run, byte-identical (`cmp` silent), and leg 2's projector
+*imports* leg 1's rather than copying it, because two definitions of "identical" is how two
+legs start disagreeing about something other than the code). Construction: BTC/USD, 1m, 12
+bars of leg 1's triangle seed; `slippage_bps=10`, `commission_bps=10`,
+`initial_cash=200000.00`; two LIMIT BUYs emitted on one tick — A qty 3 @ 42000.00 (cost
+126126.00), then B qty 2 @ 42010.00 (cost 84104.020). Each fits alone, both cannot be paid in
+either order, so exactly one is refused and *which one* is the whole question; the two differ
+in qty and price deliberately, so a swap cannot hide behind the shared first-appearance id
+map. Reference: **3/3 identical on memory and postgres, and 6/6** (`gdet_leg2_stability6.log`),
+`sha256[:16]=a45fccbb9f53d801` (runs=6 distinct=1 fills=1 equity=12, 707 bytes). The 0-4 ms
+jitter control on the strategy side is GREEN on both logs: wall-clock between two decisions
+does not renumber the queue. What the review was really about: injecting a random 0-4 ms await
+inside the *spawned* place-order handler made the pre-fix code refuse **the other order**
+(`control_leg2_seam_memory.log`, `first difference: fills[0].qty: run_1='3' vs run_2='2'`) —
+same config, different trade. So the plain leg's stability was real but *unprotected*: the
+queue write lived in a task and FIFO meant "whichever coroutine the loop started first". The
+write moved into the inline event-log callback (`greta_service.py` `_on_place_order` →
+`_queue_intent`; the comment names this control), leaving only `orders.Placed` scheduled — it
+decides no money. After: the same seam control GREEN (3 reps × 3 runs memory, 3 runs
+postgres), leg 2's hash **unchanged** at `a45fccbb9f53d801` (projections byte-identical
+before/after), leg 1 still `ec8e0f69b5b3ddf7` and byte-identical to
+`p2a-gdet/projection_p2a.json`. Pinned in-repo by
+`test_fill_visibility.py::TestArrivalOrderIsEventOrder`; its first test read
+`assert [] == ['inline-1']` against 25f22e1 (observed in a throwaway detached worktree, since
+removed).
+**Scope, narrowed on review round 3 (2026-11-29) because the earlier wording was wider than the proof**: what was proven is determinism **for orders appended from a single strategy callback** — one tick, one action list, which is leg 2's shape. Two concurrent `on_data` tasks (a multi-symbol strategy, each `data.WindowReady` spawning its own task) still race to append, and pooled-Postgres delivery order was never measured (both legs run the no-pool `app.py:88` setup). That uncovered shape is **F-38**, owned by **P2-5**, with a multi-symbol seam control as its red-first check, and it must close before any multi-symbol paper run. Found while narrowing it: `_on_place_order` returned silently on a malformed payload — an order disappearing without a trace, F-24's shape. It now logs the run id and the error (**F-39**, partly closed here; a visible rejection still belongs to P2-4). The sibling test's pre-fix red is **inferred, not seen** — pre-fix has no
+`_emit_placed` to patch.
+
+**Condition — the eight green conversions each get a red condition or lose the gate claim.**
+Each site now carries a literal "What turns this red:" line naming a mutation:
+`test_fill_simulator.py` (the zero-cost fixture, both market-at-open tests, and the two limit
+tests whose conditions are deleting the `_cap_to_limit_bound` call, moving the slippage
+recompute above the cap, or computing commission off the pre-cap price);
+`test_time_semantics.py` (fixture + the market hand-arithmetic test: a blanket one-bar delay,
+or `_get_market_price` answering `fill_at="open"` with a leg other than the open);
+`test_greta_service.py` (stats fixture, `test_win_rate_computed`, `test_profit_factor_computed`:
+drop the fixture's cost config, or charge one leg instead of both).
+`test_run_manager_backtest.py` already named its condition at the assertion — an ignored
+`initial_cash` reads 100000 against 1234.56. `test_models.py::test_default_values` is
+re-scoped in the review's own words: a lock on the declared fallback, **not** a gate. Honest
+re-count for G-COST: gates are the cap pair, the cash refusal and FIFO, the visibility pair,
+the run-config end-to-end numbers, the end-of-run flush, F-36, and leg 2; the zero-cost
+market-at-open assertions, `test_time_semantics`, and `test_models` are locks and never could
+have been gates.
+
+**Small fix — `finalize()` no longer reports as persistence.** Observed red on the shipped
+shape: `assert 'persistence' not in 'result persistence failed: deferred fills could not be
+landed'`. Attribution against the premise: the run does reach ERROR and emits `run.Error` —
+what it did was mislabel a vanished trade as a database problem, which is the harmful part
+(F-24's habit of putting a failure in a benign-looking bucket). `run_manager.py` now has two
+stages and two labels (`Final fill flush failed: …` vs `Result persistence failed: …`),
+pinned by `test_run_config_costs.py::TestFinalizeFailureIsNotCompletion`.
+
+Suite after the round: **1312 passed / 0 failed / 6 skipped**, coverage **91.14%**,
+`backend-lint.sh` exit **0**, mypy clean over 84 files. Still unproven: nothing here exercises
+live/paper — the cash rule and this ordering rule are `GretaService`-only, and Veda's buying
+power is untouched.
 
 **Re-entry checklist**: `git log --oneline origin/main -5` → §0 plus the unmet gates → `bash
 scripts/ci/check-all.sh` (the smoke lane fails per F-27) → start at the first unmet gate.

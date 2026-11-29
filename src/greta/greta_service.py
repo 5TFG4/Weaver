@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal
 from typing import Any
@@ -17,7 +18,7 @@ from uuid import uuid4
 from src.events.log import EventLog
 from src.events.protocol import Envelope
 from src.glados.task_utils import spawn_tracked_task
-from src.greta.fill_simulator import DefaultFillSimulator
+from src.greta.fill_simulator import DefaultFillSimulator, fill_consumes_bar_range
 from src.greta.models import (
     BacktestResult,
     BacktestStats,
@@ -29,6 +30,22 @@ from src.veda.models import OrderIntent, OrderSide, OrderStatus, OrderType, Time
 from src.walle.repositories.bar_repository import Bar, BarRepository
 
 logger = logging.getLogger(__name__)
+
+
+@dataclass
+class _DeferredFill:
+    """A fill whose outcome is decided but not yet knowable to the strategy (D-12).
+
+    ``reserved_cash`` is the spend committed at **decision** time, before anything is
+    visible: without it, a market buy later in the same tick would be checked against cash
+    that this fill has already spent, and "cash cannot go negative" would only look
+    implemented (``P2-proposal-v5-deferral.md``).
+    """
+
+    order_id: str
+    intent: OrderIntent
+    fill: SimulatedFill
+    reserved_cash: Decimal
 
 
 class GretaService:
@@ -88,6 +105,15 @@ class GretaService:
         # Current state
         self._positions: dict[str, SimulatedPosition] = {}
         self._pending_orders: dict[str, OrderIntent] = {}
+        # D-12: orders whose fill has been decided but is not yet knowable to the strategy.
+        # They are still *pending* as far as anything the strategy reads goes, which is why
+        # they live here rather than inside ``_pending_orders``: an order in that dict is
+        # re-decided every tick, and a decided fill must not be decided twice.
+        self._decided_orders: dict[str, OrderIntent] = {}
+        self._deferred_fills: list[_DeferredFill] = []
+        # Cash committed by deferred fills that have not landed yet.  A spend limit reads
+        # ``_cash - _reserved_cash``, so a deferral cannot be used to double-spend.
+        self._reserved_cash: Decimal = Decimal("0")
         self._fills: list[SimulatedFill] = []
         self._equity_curve: list[tuple[datetime, Decimal]] = []
         self._current_bars: dict[str, Bar] = {}
@@ -126,8 +152,15 @@ class GretaService:
 
     @property
     def pending_orders(self) -> dict[str, OrderIntent]:
-        """Get pending orders (read-only copy)."""
-        return self._pending_orders.copy()
+        """Orders the strategy should still consider open, in the order they were queued.
+
+        Under D-12 this is **not** just "orders nobody has looked at": an order whose fill
+        was decided a tick ago and is waiting to become knowable is still pending from the
+        strategy's point of view — no position, no equity effect, no ``orders.Filled``.
+        Showing it as filled while hiding the position would be the half-appearance the rule
+        forbids, and showing it as gone would drop an order the strategy can still see.
+        """
+        return {**self._pending_orders, **self._decided_orders}
 
     @property
     def fills(self) -> list[SimulatedFill]:
@@ -177,6 +210,9 @@ class GretaService:
         # Reset state
         self._positions = {}
         self._pending_orders = {}
+        self._decided_orders = {}
+        self._deferred_fills = []
+        self._reserved_cash = Decimal("0")
         self._fills = []
         self._equity_curve = []
         self._current_bars = {}
@@ -221,10 +257,17 @@ class GretaService:
         Advance simulation to a specific timestamp.
 
         Called by the clock on each tick. Processes:
+
         1. Update current bars
-        2. Fill pending orders
-        3. Update position marks
-        4. Record equity curve
+        2. Land the fills decided on the previous tick whose information is now knowable
+        3. Decide pending orders (deferring whatever consumed the bar's range)
+        4. Update position marks
+        5. Record equity curve
+
+        Step 2 before step 3, and both before the strategy's turn: ``run_manager.py``'s
+        ``on_tick`` runs ``greta.advance_to(tick.ts)`` and only then ``runner.on_tick(tick)``,
+        so whatever lands here is exactly what the strategy is allowed to act on at this
+        tick — late by a bar when the fill needed the bar's range, never missing (D-12).
 
         Args:
             timestamp: The timestamp to advance to
@@ -239,14 +282,42 @@ class GretaService:
                 if bar:
                     self._current_bars[symbol] = bar
 
-        # 2. Process pending orders (try to fill)
+        # 2. D-12: a fill that needed this bar's range is knowable now that the bar behind
+        #    it is final.  Land it before any new decision, so position and cash move in
+        #    the order the market produced them.
+        await self._land_deferred_fills()
+
+        # 3. Decide pending orders (try to fill; some become deferred)
         await self._process_pending_orders(timestamp)
 
-        # 3. Update position marks with current prices
+        # 4. Update position marks with current prices
         self._update_position_marks()
 
-        # 4. Record equity curve point
+        # 5. Record equity curve point
         self._record_equity(timestamp)
+
+    async def finalize(self) -> None:
+        """Close the run: land anything still deferred, then re-mark the final equity.
+
+        A fill decided on the last tick has no next ``advance_to`` to land in, and dropping
+        it would silently remove a real trade from the run's final number — so the flush
+        happens **before** :meth:`get_result` computes equity and stats, and
+        :class:`~src.glados.services.run_manager.RunManager` calls it for exactly that
+        reason.
+
+        The closing equity *point* is re-marked rather than appended.  ``total_bars_processed``
+        is ``len(equity_curve)`` and the return-based risk metrics walk consecutive points, so
+        a fourth point on a three-tick run would add a return period that never existed; and
+        a run's closing number must not depend on whether its last fill happened to need a
+        bar's range.  Both would be silent, and the whole point of this file is that silent
+        is the defect.
+        """
+        await self._land_deferred_fills()
+        if not self._equity_curve:
+            return
+        self._update_position_marks()
+        timestamp = self._equity_curve[-1][0]
+        self._equity_curve[-1] = (timestamp, self._calculate_equity())
 
     def _on_fetch_window(self, envelope: Envelope) -> None:
         """
@@ -338,49 +409,110 @@ class GretaService:
         """
         Handle backtest.PlaceOrder event (sync callback wrapper).
 
-        Since EventLog callbacks are sync, we schedule async work.
+        The queue write happens here, synchronously; only the orders.Placed emission is
+        scheduled.  P2-1 review, 2026-11-29.
+
+        Event-log callbacks are invoked inline and in append order (InMemoryEventLog.append
+        awaits every subscriber before returning, and the subscriber is what re-emits the routed
+        backtest.PlaceOrder), so writing the queue here is what makes _pending_orders insertion
+        order equal "the order the platform received the orders in".  That equality is the whole
+        content of the FIFO rule the cash reservation and the fill walk depend on
+        (_process_pending_orders).
+
+        The write used to live inside the spawned task, which made queue order a property of
+        task scheduling rather than of the event log.  Not hypothetical: gdet_leg2's seam control
+        awaits a random 0-4 ms at the top of the async handler and the run then refuses the
+        *other* order — scratch/d0-baseline-20261128/p2b-gdet/control_leg2_seam_memory.log,
+        "first difference: fills[0].qty: run_1='3' vs run_2='2'".
+
+        Scope of that equality, stated narrowly because that is all that was proven (P2-1
+        review round 3, 2026-11-29): it holds for orders appended **from one strategy
+        callback**, which is exactly what leg 2 measures — one tick, one action list.  Two
+        concurrently running ``on_data`` tasks (a multi-symbol strategy, where each
+        ``data.WindowReady`` spawns its own task) still race to append, and a same-tick cash
+        refusal under that shape would follow scheduling again; that path is **not** covered
+        here and is numbered **F-38**, whose red-first check is a multi-symbol seam control.
+        Delivery order over pooled Postgres is likewise unmeasured — both G-DET legs run the
+        no-pool setup at ``app.py:88``.
+
+        So: keep this method free of any await before _queue_intent.  Adding one reintroduces
+        the failure mode, and the same-tick cash refusal would then depend on which task the
+        loop happened to start first.  What may still interleave is the orders.Placed emission
+        below — true before this change too, and it decides nothing about fills, cash or equity.
         """
+        try:
+            intent = self._intent_from_payload(envelope)
+        except (KeyError, ValueError) as exc:
+            # Pre-existing, and F-24's shape: an order used to vanish with no trace at all.
+            # A log line is the minimum that keeps "the strategy placed an order and nothing
+            # happened" debuggable.  A visible rejection event is still open (F-39/P2-4).
+            logger.error(
+                "run_id=%s: dropping a malformed PlaceOrder payload, no order was queued: %s",
+                self._run_id,
+                exc,
+            )
+            return
+
+        order_id = self._queue_intent(intent)
+
         spawn_tracked_task(
-            self._handle_place_order(envelope),
+            self._emit_placed(order_id, intent),
             logger=logger,
             context=f"greta.place_order run_id={self._run_id}",
             task_set=self._task_set,
         )
 
-    async def _handle_place_order(self, envelope: Envelope) -> None:
-        """
-        Handle backtest.PlaceOrder event.
+    def _intent_from_payload(self, envelope: Envelope) -> OrderIntent:
+        """Convert a routed order payload into an OrderIntent.
 
-        Converts routed order payload into OrderIntent and queues it
-        through place_order() for simulation.
+        Raises:
+            KeyError: payload is missing side / order_type / qty
+            ValueError: a field is not a known enum value or not a number
         """
         payload = envelope.payload
-
-        try:
-            side = OrderSide(payload["side"])
-            order_type = OrderType(payload["order_type"])
-            qty = Decimal(str(payload["qty"]))
-        except (KeyError, ValueError):
-            return
-
-        client_order_id = payload.get("client_order_id") or f"backtest-{uuid4()}"
-        time_in_force = TimeInForce(payload.get("time_in_force", TimeInForce.DAY.value))
+        side = OrderSide(payload["side"])
+        order_type = OrderType(payload["order_type"])
+        qty = Decimal(str(payload["qty"]))
 
         limit_price = payload.get("limit_price")
         stop_price = payload.get("stop_price")
 
-        intent = OrderIntent(
+        return OrderIntent(
             run_id=envelope.run_id or self._run_id,
-            client_order_id=client_order_id,
+            client_order_id=payload.get("client_order_id") or f"backtest-{uuid4()}",
             symbol=payload.get("symbol", ""),
             side=side,
             order_type=order_type,
             qty=qty,
             limit_price=Decimal(str(limit_price)) if limit_price is not None else None,
             stop_price=Decimal(str(stop_price)) if stop_price is not None else None,
-            time_in_force=time_in_force,
+            time_in_force=TimeInForce(payload.get("time_in_force", TimeInForce.DAY.value)),
         )
-        await self.place_order(intent)
+
+    def _queue_intent(self, intent: OrderIntent) -> str:
+        """Append an intent to the pending queue.  Synchronous by contract, see _on_place_order.
+
+        The uuid4 here is why the fill/projection id is not stable across runs (F-23); it is a
+        fresh value per order, never a factor in which order sorts first.
+        """
+        order_id = str(uuid4())
+        self._pending_orders[order_id] = intent
+        return order_id
+
+    async def _emit_placed(self, order_id: str, intent: OrderIntent) -> None:
+        """Emit orders.Placed for a queued order."""
+        await self._emit_event(
+            "orders.Placed",
+            {
+                "order_id": order_id,
+                "client_order_id": intent.client_order_id,
+                "symbol": intent.symbol,
+                "side": intent.side.value,
+                "order_type": intent.order_type.value,
+                "qty": str(intent.qty),
+                "status": OrderStatus.ACCEPTED.value,
+            },
+        )
 
     def get_result(self) -> BacktestResult:
         """
@@ -414,29 +546,44 @@ class GretaService:
 
         Orders are queued and filled on the next advance_to() call.
 
+        Same two steps as the event path — _queue_intent then _emit_placed — kept as the direct
+        entry point for tests and callers that hold an OrderIntent already.  Callers that go
+        through the event log do NOT come here: the queue write must stay in the inline callback
+        (_on_place_order), or queue order becomes task-scheduling order again.
+
         Args:
             intent: Order intent from strategy
         """
-        order_id = str(uuid4())
-        self._pending_orders[order_id] = intent
-
-        # Emit orders.Placed event
-        await self._emit_event(
-            "orders.Placed",
-            {
-                "order_id": order_id,
-                "client_order_id": intent.client_order_id,
-                "symbol": intent.symbol,
-                "side": intent.side.value,
-                "order_type": intent.order_type.value,
-                "qty": str(intent.qty),
-                "status": OrderStatus.ACCEPTED.value,
-            },
-        )
+        order_id = self._queue_intent(intent)
+        await self._emit_placed(order_id, intent)
 
     async def _process_pending_orders(self, _timestamp: datetime) -> None:
-        """Process all pending orders, attempting to fill them."""
-        filled_order_ids = []
+        """Decide every pending order against the current bar.
+
+        **Processing order is queue order — FIFO.**  ``_pending_orders`` is a plain dict
+        (declared at the top of this class, written by :meth:`place_order`, walked here) and
+        dicts iterate in insertion order.  This file depends on that as a rule, not as an
+        implementation detail, because cash is finite: when two orders compete for it, the
+        order queued *first* is the one that fills and the later one is refused.  A test that
+        wants to pin *which* order a run refuses therefore queues them in a known order and
+        says so (``tests/unit/greta/test_fill_visibility.py::TestCashReservationAndFIFO``).
+        Swapping this walk for a set, or rebuilding the dict in a different order, silently
+        changes which order a run turns down.
+
+        Each decided fill then takes one of three paths (D-12):
+
+        * refused — a buy whose cost exceeds spendable cash;
+        * deferred — the decision consumed ``high``/``low``/``close``, so nothing becomes
+          visible until the next tick; its cash is reserved **now**;
+        * immediate — the decision consumed only the bar's open, so the strategy sees it on
+          this tick, as it always has.
+
+        If a cancel path is ever added here: a cancel arriving for an order that already
+        reached the deferred state must be **refused**, naming the decision it arrived after.
+        Accepting it silently would drop a fill whose cash is already committed — the same
+        defect family as a config key that is stored and ignored.
+        """
+        finished_order_ids: list[str] = []
 
         for order_id, intent in self._pending_orders.items():
             # Get current bar for the symbol
@@ -449,31 +596,138 @@ class GretaService:
                 intent, bar, self._fill_config, bar_index=self._bar_index
             )
 
-            if fill is not None:
-                # Record fill
-                self._fills.append(fill)
-                filled_order_ids.append(order_id)
+            if fill is None:
+                continue
 
-                # Update position
-                self._apply_fill(fill)
+            # Cash rule, checked at decision time against spendable cash: `_cash` minus what
+            # deferred fills have already committed.  `_apply_fill` subtracts unconditionally,
+            # so without this a run reports negative cash and an equity curve built on it.
+            required = self._required_cash(fill)
+            available = self._cash - self._reserved_cash
+            if required > available:
+                await self._reject_order(order_id, intent, fill, required, available)
+                finished_order_ids.append(order_id)
+                continue
 
-                # Emit orders.Filled event
-                await self._emit_event(
-                    "orders.Filled",
-                    {
-                        "order_id": order_id,
-                        "client_order_id": intent.client_order_id,
-                        "symbol": fill.symbol,
-                        "side": fill.side.value,
-                        "qty": str(fill.qty),
-                        "fill_price": str(fill.fill_price),
-                        "commission": str(fill.commission),
-                    },
+            if fill_consumes_bar_range(intent, self._fill_config):
+                # Decided, not knowable: the order stays visible as pending, and nothing
+                # else appears until `_land_deferred_fills` runs.
+                self._deferred_fills.append(
+                    _DeferredFill(
+                        order_id=order_id,
+                        intent=intent,
+                        fill=fill,
+                        reserved_cash=required,
+                    )
                 )
+                self._reserved_cash += required
+                self._decided_orders[order_id] = intent
+                finished_order_ids.append(order_id)
+                continue
 
-        # Remove filled orders from pending
-        for order_id in filled_order_ids:
+            # Record fill
+            self._fills.append(fill)
+            finished_order_ids.append(order_id)
+
+            # Update position
+            self._apply_fill(fill)
+
+            # Emit orders.Filled event
+            await self._emit_filled(fill, order_id)
+
+        for order_id in finished_order_ids:
             del self._pending_orders[order_id]
+
+    async def _land_deferred_fills(self) -> None:
+        """Make every deferred fill visible at once: fills, position, cash, ``orders.Filled``.
+
+        Runs at the top of :meth:`advance_to`, before any new decision, so the strategy's
+        turn sees a state that is late by a bar for range-derived fills and never partial:
+        there is no tick at which a deferred fill shows up in one of those four and not the
+        others.
+
+        The fill keeps the ``timestamp``/``bar_index`` of the bar that *produced* it: the
+        trade happened on that bar, and the FIFO lot matching in :meth:`_compute_trade_stats`
+        sorts on those fields, so re-stamping them to the announcement tick would reorder the
+        round trips the equity curve is built from.
+        """
+        if not self._deferred_fills:
+            return
+
+        landing = self._deferred_fills
+        self._deferred_fills = []
+
+        for deferred in landing:
+            # Release the reservation in the same step that spends it, so spendable cash is
+            # never counted twice and `_reserved_cash` returns to zero between ticks.
+            self._reserved_cash -= deferred.reserved_cash
+            self._fills.append(deferred.fill)
+            self._apply_fill(deferred.fill)
+            self._decided_orders.pop(deferred.order_id, None)
+            await self._emit_filled(deferred.fill, deferred.order_id)
+
+    @staticmethod
+    def _required_cash(fill: SimulatedFill) -> Decimal:
+        """Cash a fill takes: notional plus commission for a buy, nothing for a sell.
+
+        A sell *frees* cash, and nothing in this simulation is constrained by a position —
+        there is no short-selling or buy-to-cover check to feed — so reserving a position
+        delta for it would be a ledger entry nothing reads.  The day such a check is added,
+        the sell's position delta has to be reserved here for the same reason a buy's cash is.
+        """
+        if fill.side != OrderSide.BUY:
+            return Decimal("0")
+        return fill.qty * fill.fill_price + fill.commission
+
+    async def _reject_order(
+        self,
+        order_id: str,
+        intent: OrderIntent,
+        fill: SimulatedFill,
+        required: Decimal,
+        available: Decimal,
+    ) -> None:
+        """Refuse an order that cannot be paid for, and say why on the event log.
+
+        The reason quotes the numbers rather than asserting "insufficient funds", because the
+        point of refusing is to make the run's arithmetic inspectable: the reservation is
+        what makes ``available`` smaller than ``_cash``, and a reader has to be able to see
+        that it did.
+        """
+        reason = (
+            f"insufficient cash: {fill.side.value} {fill.qty} {fill.symbol} at "
+            f"{fill.fill_price} costs {required}, spendable is {available} "
+            f"(cash {self._cash} minus {self._reserved_cash} reserved by fills already "
+            "decided this tick)"
+        )
+        logger.warning("run %s refused order %s: %s", self._run_id, order_id, reason)
+        await self._emit_event(
+            "orders.Rejected",
+            {
+                "order_id": order_id,
+                "client_order_id": intent.client_order_id,
+                "symbol": intent.symbol,
+                "side": intent.side.value,
+                "qty": str(intent.qty),
+                "status": OrderStatus.REJECTED.value,
+                "reason": reason,
+            },
+        )
+
+    async def _emit_filled(self, fill: SimulatedFill, order_id: str) -> None:
+        """Emit the ``orders.Filled`` event for a fill that has become visible."""
+        await self._emit_event(
+            "orders.Filled",
+            {
+                "order_id": order_id,
+                "client_order_id": fill.client_order_id,
+                "symbol": fill.symbol,
+                "side": fill.side.value,
+                "qty": str(fill.qty),
+                "fill_price": str(fill.fill_price),
+                "commission": str(fill.commission),
+            },
+        )
 
     # =========================================================================
     # Position Helpers

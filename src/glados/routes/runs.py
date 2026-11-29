@@ -73,8 +73,22 @@ async def create_run(
     request: RunCreate,
     run_manager: RunManager = Depends(get_run_manager),
 ) -> RunResponse:
-    """Create a new trading run."""
-    run = await run_manager.create(request)
+    """Create a new trading run.
+
+    Raises:
+        400: the config was refused — an unaccepted key, an unparsable cost value, or a
+            violation of the strategy's own ``config_schema``.  Refusing here is the point:
+            before P2-1 an unaccepted key was stored and ignored, and a schema violation
+            fell out of this handler as a 500, which reports a caller mistake as a server
+            one.
+    """
+    try:
+        run = await run_manager.create(request)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(exc),
+        ) from exc
     return _run_to_response(run)
 
 

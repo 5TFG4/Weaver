@@ -25,6 +25,7 @@ from src.events.protocol import Envelope
 from src.events.types import BacktestEvents
 from src.glados.clock.base import ClockTick
 from src.greta.greta_service import GretaService
+from src.greta.models import FillSimulationConfig
 from src.marvin.base_strategy import ActionType, BaseStrategy, StrategyAction
 from src.marvin.strategy_runner import StrategyRunner
 from src.veda.models import OrderIntent, OrderSide, OrderType, TimeInForce
@@ -80,13 +81,35 @@ def make_order_intent(
 
 
 def make_greta(bars: list[Bar], initial_cash: Decimal = Decimal("100000")) -> GretaService:
-    """GretaService over a fixed bar list, default fill config (no slippage/fees)."""
+    """GretaService over a fixed bar list, with **zero costs written out**.
+
+    The costs are zero because this file is about *which price* a value is taken from, and a
+    cost would blur that: 0 bps of any leg is 0.  They are spelled out rather than left to
+    ``FillSimulationConfig()`` because P2-1 made the zeros overridable from ``run.config`` —
+    a fixture whose costs are an invisible default cannot show that its arithmetic is the
+    arithmetic of no costs.
+
+    ``fill_at="open"`` is load-bearing too, and it is why this whole file is the guard
+    against a blanket one-bar delay: a market order priced from the open consumes nothing
+    that is not knowable at the tick, so under D-12 it still fills and still shows up on the
+    *same* tick it fills on.  Every ``advance_to`` sequence below still reads exactly as it
+    did before D-12 was implemented.
+
+    What turns this file red: make ``fill_consumes_bar_range`` answer True for a MARKET order
+    at ``fill_at="open"`` — the blanket one-bar delay the review ruled out — and every
+    ``advance_to`` sequence here falls one tick behind.  Change a zero in the fixture above to
+    non-zero and the hand-computed cash moves too.  Scope: the file is a guard on *which leg*
+    each number comes from and on D-12's same-tick half; it is not a cost gate.
+    """
     bar_repo = MagicMock()
     bar_repo.get_bars = AsyncMock(return_value=bars)
     greta = GretaService(
         run_id="run-time",
         bar_repository=bar_repo,
         event_log=InMemoryEventLog(),
+        fill_config=FillSimulationConfig(
+            slippage_bps=Decimal("0"), commission_bps=Decimal("0"), fill_at="open"
+        ),
         initial_cash=initial_cash,
     )
     return greta
@@ -141,6 +164,14 @@ class TestEquityMarkingUsesOpen:
         ``close_at_t2`` varies over three values (``121.00``, ``122.50``, ``999.00``)
         and none of them may appear in the numbers above: bar T2's close is not a
         price that exists at T2.
+
+        P2-1 note, because these three numbers are the same as before it: the order here is
+        a MARKET order at ``fill_at="open"``, the one fill D-12 leaves on its own tick, and
+        the costs in ``make_greta`` are an explicit zero, so ``10 * 110.00`` is the whole
+        spend.  A costed version of this same curve, digit by digit, is
+        ``test_fill_costs.py::TestThreeFillEquityCurve``; this one stays uncosted because
+        what it proves is which *leg* the mark uses, and that is easier to see with nothing
+        else moving.
         """
         greta = await make_initialized_greta(three_bars(close_at_t2))
 
@@ -306,6 +337,20 @@ class TestFillRulesInvariant:
     already honest for market orders at ``open``, so it guards a regression rather than
     demonstrating the defect (the D3 方案 heading that called all four tests red-first was
     wrong about this one; ruling 2026-11-28: keep it as written).
+
+    It is **still green after D-12, and that is its other job now.**  P2-1 defers a fill by a
+    tick when the decision needed ``high``/``low``/``close``; this sequence consumes only
+    opens, so ``ord-1`` must still be in ``greta.fills`` immediately after the very
+    ``advance_to`` that fills it, at ``110.00``, with no extra tick anywhere in the sequence.
+    If a blanket one-bar delay were ever implemented — the thing the review ruled out — this
+    is where it shows up: every ``len(greta.fills)`` below would be one behind.  The cash
+    arithmetic is ``100000 - 10*110.00 + 10*120.00 = 100100.00`` at zero costs, and the zeros
+    are declared in ``make_greta`` rather than implied.
+
+    What turns this red, specifically: a blanket deferral (see ``make_greta``), or
+    ``_get_market_price`` answering ``fill_at="open"`` with a leg other than the open — then
+    the ``110.00`` fill and the ``100100.00`` cash are both wrong.  It does **not** witness a
+    cost rule, and is not counted as one.
     """
 
     async def test_market_orders_fill_at_next_bar_open_with_hand_computed_cash(self) -> None:
