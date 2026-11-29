@@ -2,7 +2,7 @@
 
 > Authoritative for the work order (D0…D5, then P2) and the gates below; it **supersedes the
 > M15→M16→M17 ordering** in `MILESTONE_PLAN.md`, which stays authoritative for history/counts.
-> Budget 267 lines — the value `wc -l` reports at this commit, restated whenever it changes rather
+> Budget 268 lines — the value `wc -l` reports at this commit, restated whenever it changes rather
 > than quietly exceeded (chain 150→190→200→203→217→236→254 as defects and stage records were verified;
 > each increase was paid by deleting stale narrative, never by dropping a `file:line`). Adding a line
 > still means deleting one. No sibling document.
@@ -14,6 +14,7 @@
 | D-2 | Bursts, not velocity (gaps of 267 / 239 / 229 days). Every stage = one sitting, local, no secrets. | `git log` | Gates below |
 | D-3 | No Alpaca key at plan time. Everything before P2 is credential-free. | Owner | D4 uses a keyless public source |
 | D-4 | Do not quote any Sharpe/return produced before **G-DET**, **G-WINDOW**, **G-COST** and **F-26**'s fill-timing assertion pass — a limit/stop strategy's Sharpe rests on the current bar's `low`/`high`, which G-COST alone does not cover. | F-3/F-4 | — |
+| D-7b | Substitutions named so far, so the next session does not re-litigate who signed what: **D3 stage gate, D4 proposal, D4 diff, D1b proposal, D5 proposal** — all `openai-codex/gpt-6-astra` by owner ruling, after `claude-relay/claude-opus-5-5` failed four calls with no verdict. Each is per-gate; the designated reviewer must be retried and its sign-off re-requested when its route returns. | Owner, 2026-11-29 |
 | D-7 | Gate substitution: when the designated reviewer (`claude-relay/claude-opus-5-5`) cannot answer, the owner may name a substitute for that gate only; a reviewer that did not answer is never approval. Substitutes' *additions* need proof, their deletions and factual corrections are taken. | Owner, 2026-11-28, after two failed opus calls | §5 review log |
 | D-6 | **No gate may claim a backtest produced orders or fills by pointing at `COMPLETED`** — it must assert the expected count itself. Expires when D5 closes F-24. | External review, 2026-11-28 | F-24; every gate in §2–§3 |
 | D-5 | No change lands without: 方案 → 计划 → external review of both → change → review of the diff; checkpoint review at stage boundaries. **A reviewer that does not answer is not approval.** | Owner, 2026-11-28 | `Reviewed-by: <reviewer> <verdict> <path>` in each commit message; stage verdicts in §5. Gate route is `claude-relay/claude-opus-5-5`, substituted by `openai-codex/gpt-6-astra` while that route is down — and additions from the substitute are treated as new requirements needing their own proof, because its bias is over-engineering |
