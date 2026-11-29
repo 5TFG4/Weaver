@@ -2,7 +2,7 @@
 
 > Authoritative for the work order (D0…D5, then P2) and the gates below; it **supersedes the
 > M15→M16→M17 ordering** in `MILESTONE_PLAN.md`, which stays authoritative for history/counts.
-> Budget 310 lines — the value `wc -l` reports at this commit, restated whenever it changes rather
+> Budget 333 lines — the value `wc -l` reports at this commit, restated whenever it changes rather
 > than quietly exceeded (chain 150→190→200→203→217→236→254→276→299 as defects and stage records were verified;
 > each increase was paid by deleting stale narrative, never by dropping a `file:line`). Adding a line
 > still means deleting one. No sibling document.
@@ -16,6 +16,9 @@
 | D-4 | Do not quote any Sharpe/return produced before **G-DET**, **G-WINDOW**, **G-COST** and **F-26**'s fill-timing assertion pass — a limit/stop strategy's Sharpe rests on the current bar's `low`/`high`, which G-COST alone does not cover. | F-3/F-4 | — |
 | D-9 | Credential layout, two files outside the repo on host-backed storage (`…/anchor/.weaver/`): **`credentials.dev.json`** — both sections on the paper endpoint, so the live-shaped path runs with money structurally unreachable — and **`credentials.prod.json`** — where the owner keeps the real paper and real live pairs, also as his own record. The app never picks a file by name: it reads only the file `WEAVER_CREDENTIALS` names, and with no such variable it runs credless. A live section additionally needs `WEAVER_ALLOW_LIVE=1` in the process environment, and the egress denylist to `api.alpaca.markets` stays in force regardless. **Corollary the owner agreed to the same day: the `live` section of the deployment file stays empty until a real deployment target exists** - D-1 removes any present need for a live key, and Alpaca credentials do not cross environments, so encrypting a secret that is deliberately not there protects nothing. Archiving a live key is the owner's password manager (outside this mount), not this repo's credential files. Owner accepts the residual risk of a long-lived plaintext secret on a mount the agent can read, on his stated threat model that an actor able to edit this file already owns the account. | Owner, 2026-11-29 |
 | D-7b | Substitutions named so far, so the next session does not re-litigate who signed what: **D3 stage gate, D4 proposal, D4 diff, D1b proposal, D5 proposal** — all `openai-codex/gpt-6-astra` by owner ruling, after `claude-relay/claude-opus-5-5` failed four calls with no verdict. Each is per-gate; the designated reviewer must be retried and its sign-off re-requested when its route returns. **Route fact, recorded because it changes what the substitutions were worth:** when the route returned on 2026-11-29 (D5 diff), the designated reviewer stated it holds **no record** of the D3 stage checkpoint or the D4 requests — those four failures delivered nothing, so those gates were genuinely carried by the substitute under an owner ruling, not by a reviewer who declined. | Owner, 2026-11-29 |
+| D-10 | Real money stays out of scope (D-1), but the conditions for ever starting a funded stage are written
+    down — **G-LIVE, §3** — so it is a gated future stage rather than a question re-asked in chat. |
+    Owner, 2026-11-29 |
 | D-7 | Gate substitution: when the designated reviewer (`claude-relay/claude-opus-5-5`) cannot answer, the owner may name a substitute for that gate only; a reviewer that did not answer is never approval. Substitutes' *additions* need proof, their deletions and factual corrections are taken. | Owner, 2026-11-28, after two failed opus calls | §5 review log |
 | D-6 | **No gate may claim a backtest produced orders or fills by pointing at `COMPLETED`** — it must assert the expected count itself. Expires when D5 closes F-24. | External review, 2026-11-28 | F-24; every gate in §2–§3 |
 | D-5 | No change lands without: 方案 → 计划 → external review of both → change → review of the diff; checkpoint review at stage boundaries. **A reviewer that does not answer is not approval.** | Owner, 2026-11-28 | `Reviewed-by: <reviewer> <verdict> <path>` in each commit message; stage verdicts in §5. Gate route is `claude-relay/claude-opus-5-5`, substituted by `openai-codex/gpt-6-astra` while that route is down — and additions from the substitute are treated as new requirements needing their own proof, because its bias is over-engineering |
@@ -214,6 +217,26 @@ claimable local row (today `:278-285` yields `REJECTED`); official activity fixt
 parses and `done_for_day` ≠ `FILLED`.
 **G-PAPER-SOAK (needs the key, not fakeable)**: one full paper session + a deliberate restart + a
 network-cut drill, ending with an empty local↔exchange diff.
+
+**G-LIVE — the conditions a funded stage must meet before it may even be planned (D-10).** D-1 says no funded live
+trading, so no stage here writes live order code. Asked on 2026-11-29 whether real money had been considered, the
+honest answer is that it had been considered only in conversation, which is not a plan; this is the list. All six hold
+or the stage does not start:
+1. **It runs somewhere this agent cannot reach.** Measured: this session executes on the owner's WSL host as the owner
+   (`tfg`, whole D: drive readable via `host_exec`), so no folder on this machine is a boundary. Another machine.
+2. **Two independent acts to go live**, neither one stored in a file the app reads: the credentials file named by
+   `WEAVER_CREDENTIALS`, plus `WEAVER_ALLOW_LIVE=1` in the process environment.
+3. **Hard account-level limits checked in code before an order** (position size, daily loss, kill switch), with tests
+   that fail if the check is bypassed. A number an operator can edit in a config file is a preference, not a limit.
+4. **Revocation rehearsed, not assumed.** Alpaca retail keeps one active key pair per environment — generating a new
+   one replaces it and disconnects everything in flight — and offers no IP allowlist for retail keys (open feature
+   request). The only lever is ours: press Generate New Keys once, measure the recovery, write down the time.
+5. **Stage 8's paper soak ran clean on the same configuration first**, and a human starts the funded process; an
+   automated restart does not bring a live account back up.
+6. **Egress from that deployment is allowlisted** to the hosts it needs, so a compromised dependency cannot phone home.
+
+Nothing in stages 1-9 requires any of this, and none of it is built now. It is here so that "what about real money?"
+has an address instead of an answer.
 
 ## 4. Deliberately Cut / Deferred
 
