@@ -2,14 +2,18 @@
 
 > Authoritative for the work order (D0…D5, then P2) and the gates below; it **supersedes the
 > M15→M16→M17 ordering** in `MILESTONE_PLAN.md`, which stays authoritative for history/counts.
-> Budget 559 lines — the value `wc -l` reports at this commit, restated whenever it changes rather
+> Budget 644 lines — the value `wc -l` reports at this commit, restated whenever it changes rather
 > than quietly exceeded (chain 150→190→200→203→217→236→254→276→299 as defects and stage records were
 > verified; →335→366; each increase was paid by deleting stale narrative, never by dropping a `file:line` —
 > except the P2-0 record, which adds 31 lines and deletes none on the owner's ruling of 2026-11-29, §5). Adding
 > a line still means deleting one, except where the owner has suspended that rule for a stage record: the
 > P2-1's two records add **184 lines and remove nothing but this sentence, which it restates in place**
 > (`git diff --numstat` 184/2 — the 2 are the two budget lines above, whose chain and rulings are carried
-> forward intact — `wc -l` 374→556), on the same instruction given in its task on 2026-11-29, §5.
+> forward intact — `wc -l` 374→556), on the same instruction given in its task on 2026-11-29, §5. The P2-3/F-34
+> record continues it, and its own numbers were wrong twice and are restated here after checking: **89 lines added, 4
+> removed, the 4 being this sentence, the one above it, and two §5 lines the substitute reviewer proved false** (a claim
+> that this stage touched §5 only, and a consequence about secrets this repo already has) (`wc -l` 559→**644**), same
+> instruction again, §5.
 > No sibling document.
 ## 0. Locked Decisions
 
@@ -19,7 +23,7 @@
 | D-2 | Bursts, not velocity (gaps of 267 / 239 / 229 days). Every stage = one sitting, local, no secrets. | `git log` | Gates below |
 | D-3 | No Alpaca key at plan time. Everything before P2 is credential-free. | Owner | D4 uses a keyless public source |
 | D-4 | Do not quote any Sharpe/return produced before **G-DET**, **G-WINDOW**, **G-COST** and **F-26**'s fill-timing assertion pass — a limit/stop strategy's Sharpe rests on the current bar's `low`/`high`, which G-COST alone does not cover. | F-3/F-4 | — |
-| D-9 | Credential layout, two files outside the repo on host-backed storage (`…/anchor/.weaver/`): **`credentials.dev.json`** — both sections on the paper endpoint, so the live-shaped path runs with money structurally unreachable — and **`credentials.prod.json`** — where the owner keeps the real paper and real live pairs, also as his own record. The app never picks a file by name: it reads only the file `WEAVER_CREDENTIALS` names, and with no such variable it runs credless. A live section additionally needs `WEAVER_ALLOW_LIVE=1` in the process environment, **the egress denylist to `api.alpaca.markets` this row relied on had never been built — corrected 2026-11-29: P2-3 is where it gets built; until then nothing but a missing environment variable stands between these files and a live request**. **Corollary the owner agreed to the same day: the `live` section of the deployment file stays empty until a real deployment target exists** - D-1 removes any present need for a live key, and Alpaca credentials do not cross environments, so encrypting a secret that is deliberately not there protects nothing. Archiving a live key is the owner's password manager (outside this mount), not this repo's credential files. Owner accepts the residual risk of a long-lived plaintext secret on a mount the agent can read, on his stated threat model that an actor able to edit this file already owns the account. | Owner, 2026-11-29 |
+| D-9 | Credential layout, two files outside the repo on host-backed storage (`…/anchor/.weaver/`): **`credentials.dev.json`** — both sections on the paper endpoint, so the live-shaped path runs with money structurally unreachable — and **`credentials.prod.json`** — where the owner keeps the real paper and real live pairs, also as his own record. The app never picks a file by name: it reads only the file `WEAVER_CREDENTIALS` names, and with no such variable it runs credless. A live section additionally needs `WEAVER_ALLOW_LIVE=1` in the process environment, **updated 2026-11-29 (P2-3): what exists now is a choke point, not the denylist this row originally assumed — `AlpacaAdapter` refuses to be constructed with `paper=False` unless `WEAVER_ALLOW_LIVE=1` is in the process environment, checked before any client exists. That stops this code path; it is not egress control, and nothing here stops a process that opens its own request with the same keys** — corrected 2026-11-29: P2-3 is where it gets built; until then nothing but a missing environment variable stands between these files and a live request**. **Corollary the owner agreed to the same day: the `live` section of the deployment file stays empty until a real deployment target exists** - D-1 removes any present need for a live key, and Alpaca credentials do not cross environments, so encrypting a secret that is deliberately not there protects nothing. Archiving a live key is the owner's password manager (outside this mount), not this repo's credential files. Owner accepts the residual risk of a long-lived plaintext secret on a mount the agent can read, on his stated threat model that an actor able to edit this file already owns the account. | Owner, 2026-11-29 |
 | D-7b | Substitutions named so far, so the next session does not re-litigate who signed what: **D3 stage gate, D4 proposal, D4 diff, D1b proposal, D5 proposal** — all `openai-codex/gpt-6-astra` by owner ruling, after `claude-relay/claude-opus-5-5` failed four calls with no verdict. Each is per-gate; the designated reviewer must be retried and its sign-off re-requested when its route returns. **Route fact, recorded because it changes what the substitutions were worth:** when the route returned on 2026-11-29 (D5 diff), the designated reviewer stated it holds **no record** of the D3 stage checkpoint or the D4 requests — those four failures delivered nothing, so those gates were genuinely carried by the substitute under an owner ruling, not by a reviewer who declined. | Owner, 2026-11-29 |
 | D-11 | Both credential files are filled (2026-11-29): dev carries **paper only** (its `live` section deliberately
 | D-12 | **Fill visibility (convention, ruled 2026-11-29 in the P2 review).** A simulated fill becomes visible to a strategy — position, marks, equity curve, `orders.Filled` — when the **information used to compute it** is knowable: same tick for a fill priced from the bar's open alone; one tick later for anything that consumed `high`, `low` or `close`. Cash and position deltas are **reserved at decision time**, so a spend limit cannot be defeated by the deferral itself. Pending means pending: no partial appearance of a deferred fill. Fills still deferred at the last tick are applied **before** the final equity point is recorded. Rationale, in one line: a fill that needed a bar's range is knowable at that bar's close. | Ruled in the P2 review, **approved by the reviewer verdict on that review (opus, 2026-11-29)**, not by the lead alone |
@@ -69,7 +73,7 @@ Line-by-line on 2026-11-28 @ `fb68da8`. Corrected 2026-11-28 after external revi
 | F-31 | **The shared unit `client` fixture still constructs a real broker client**: `tests/unit/glados/conftest.py:37` boots the app lifespan, so route tests reach `paper-api.alpaca.markets` and the log shows `APIError: unauthorized`. Harmless with no credentials, but a unit test that depends on the network can pass or fail for reasons this repo does not control. Found while fixing F-21, which is fixed only for the one test that now carries a guard. **P2-0 adds evidence and a known fix**: its new integration fixture builds a credential-free `AlpacaConfig()` and makes no call, while the shared fixture still sends one per route test — the fix is that same config, and it goes in **its own reviewed commit** so it does not hide inside P2-0's diff | `tests/unit/glados/conftest.py:37` | P2, own commit (egress work) |
 | F-32 | **Half closed by P2-0 (2026-11-29)**: a source failure on the live path now refuses loudly instead of serving stale bars — missing store, empty store, and `age >= 2 × timeframe` each raise naming the newest timestamp actually found. **Remaining half, still open**: the refusal reaches the event log only; a run's status and SSE still cannot see it, so a consumer watching the run still cannot tell "refused" from "quiet market". Stage named for it: **P2-4 · surface source refusals on run status** (same machinery as F-24's terminal status) | `market_data_service.py` (closed half); run status (open half) | **P2-4** |
 | F-33 | **A cold start with the database down exits instead of serving 503**: `/healthz` reports 503 honestly once the process is up, but startup dies in `recover()` before anything can answer, so an orchestrator sees a crash loop rather than a degraded service | `run_manager.py:675` | **D5b** |
-| F-34 | **The Alpaca integration lane is a green that can mean nothing**: with no paper secrets it collects, runs **zero** tests, and still reports success; the same lane installs unpinned dependencies, so a passing run is not a reproducible one. The F-30 shape and the F-29 class in a single lane — fixing the pinning does not fix the fake green | `.github/workflows/alpaca-integration.yml:42,46,48-52` | P2-2 (fail or print `NOT EXECUTED`) |
+| F-34 | **Closed by P2-3 (2026-11-29)**: the lane can no longer report a green that tested nothing **in the credless case** — `scripts/ci/alpaca-integration.sh` prints `NOT EXECUTED: paper credentials not configured` and exits non-zero when the pair is absent or a placeholder (it checks presence only, never validity, and never prints a value, D-11), and the workflow installs `docker/backend/requirements.lock.txt` with `hashFiles(...lock)` as the cache key. Measured locally, not inferred: bare `pytest tests/integration/veda/` with no credentials gives `6 skipped` and **exit 0** (the old fake green); the script gives **exit 1**. **Consequence, corrected by the substitute reviewer from runner logs**: this repo already has both secret pairs configured, so the lane runs **here** and executes **six real paper orders per push** (green); it is red only on credless clones and forks. The fake green it used to print existed only in the credless case. That the **live** pair also sits in this repo's secrets is flagged to the owner under §5's P2-2 note, together with the boot path that would have used it. **Unverified**: GitHub-side behaviour (no runner observation here, only local YAML parse and the commands run directly) | `scripts/ci/alpaca-integration.sh`, `alpaca-integration.yml:44,51,58` | closed |
 | F-35 | **A limit order fills beyond its own bound**: `_get_base_price` returns `intent.limit_price` as the reference price and slippage is then added in the unfavourable direction, so a limit buy always fills **above** its limit and a limit sell always below. A limit is meant to be the worst acceptable price, not a reference to move past. Fix: cap at the bound (`min`/`max`), and keep the honest half of the trade-off — capping also means **no price improvement when a gap trades through the limit**, a pessimistic error we accept and document rather than pretend to fix | `greta/fill_simulator.py:98-101`, `:54-55` | P2-1 |
 | F-36 | **A stop ignores a gap through**: the same function returns `intent.stop_price` even when the bar opens beyond it, so a gap-up stop-buy fills at `stop + slippage` instead of `open + slippage` — optimistic in exactly the situation that costs money | `greta/fill_simulator.py:103-106` | P2-1 (same site as F-35's cap) |
 | F-37 | **`fill_at="worst"` does not do what its name says**: the branch returns `bar.open` under the comment `# Worst case would need to know side, skip for now`. A config option whose name promises a worst-case price must either compute one or be deleted — leaving it invites a backtest result to be described as conservative when nothing about it is. (The neighbouring `vwap` is a labelled `(high+low+close)/3` approximation, documented in place; noted here so nobody reads it as a volume-weighted price) | `greta/fill_simulator.py:114-119` | P2-1 |
@@ -554,6 +558,87 @@ Suite after the round: **1312 passed / 0 failed / 6 skipped**, coverage **91.14%
 `backend-lint.sh` exit **0**, mypy clean over 84 files. Still unproven: nothing here exercises
 live/paper — the cash rule and this ordering rule are `GretaService`-only, and Veda's buying
 power is untouched.
+
+### P2-3 + F-34 — one choke point on live money, and a lane that can fail (2026-11-29)
+
+**P2-3 — `AlpacaAdapter.__init__` refuses `paper=False`** unless `WEAVER_ALLOW_LIVE=1` is in the process
+environment: `src/veda/adapters/alpaca_adapter.py:139-146` raises `LiveTradingNotPermitted`
+(`src/veda/exceptions.py:36-51`), and the message names all three things that were refused — the host it would
+have targeted (`https://api.alpaca.markets`), the flag value (`paper=False`), and the variable that was missing.
+The constant is read from `os.environ` only (`:78`), never from `RunConfig`, `AlpacaConfig` or `.env`, so no
+stored run and no credential file can switch it on: turning it on is an act performed on the machine that starts
+the process. The check sits at the one assignment of `_paper` (`:153`), and both exchange-reaching sites derive
+from that flag — the SDK's own live/paper switch in `connect()` and the hand-rolled activities URL — so one
+check covers both, which the hostname check v2 §3 rejected would not. It runs before any client object exists,
+so a refused construction cannot have sent a request.
+
+**Red first, observed** (`scratch/d0-baseline-20261128/p2c-gdet/red.log`): the two refusal assertions failed
+`DID NOT RAISE VedaError`, and a probe against the **pre-fix** code shows the configuration was not merely
+accepted — it built a **live** client: `TradingClient(paper=False)` recorded, and
+`https://api.alpaca.markets/v2/account/activities` recorded as the URL the activities call would have used
+(`p2c-gdet/prove_prefix_constructs_live_client.py`). Fake credentials throughout, and the SDK classes plus
+`httpx.AsyncClient` were replaced by recorders, so nothing left the process before or after the fix either way:
+the claim is only about **which object got built with which flag**, and that is observed, not inferred. The same
+probe after the fix refuses at construction with the recorder empty. Two controls in the same file (`paper=True`
+unchanged; `paper=False` allowed once the env flag is set) were green **before** the fix too — they are controls,
+and are labelled as controls rather than counted as red-first. One pre-existing test needed the opt-in:
+`tests/unit/veda/test_alpaca_connection.py::test_connect_live_mode_passes_paper_false` asserts the flag reaches
+`TradingClient`, and P2-3 is what made the opt-in a precondition of ever holding that object.
+
+**Limits, in the words the comment carries** (`alpaca_adapter.py:122-138`, repeated in
+`tests/unit/veda/test_alpaca_live_guard.py`'s module docstring and on the exception class): **this is one choke
+point, not a network boundary.** It stops this code path; a process determined to reach live trading opens its
+own `httpx` request with the same keys and nothing here notices — `grep -rniE
+"denylist|allowlist|whitelist|blocklist" src/` hits one timeframe whitelist and this very comment, nothing else.
+The real boundary is the one G-LIVE names: a machine this agent cannot reach, and going live being an explicit
+human act. This row is not "live trading is isolated" and the guard says so where it is written.
+
+**F-34 — the Alpaca lane can now fail.** `scripts/ci/alpaca-integration.sh` refuses to report success without
+credentials: absent key or secret, or a template placeholder, prints `NOT EXECUTED: paper credentials not
+configured` and exits 1; only then does it `exec pytest tests/integration/veda/ -v --timeout=60`. It gates
+presence, never validity, and prints no value (D-11). `alpaca-integration.yml:44,51,58` installs from
+`docker/backend/requirements.lock.txt` — the same lock Backend CI installs, not a version typed from memory —
+calls the script, and the pip cache key now hashes the lock too, because keying on the unpinned files would let
+a stale cache shadow the pin (D1 measured exactly that). Locally observed the same day: **pre-fix**, the old step
+command with no secrets was `6 skipped` and **exit 0** — the fake green, measured rather than described;
+**post-fix**, the script exits **1** with the `NOT EXECUTED` line, and again with placeholder credentials. The
+positive branch was exercised with a stub `pytest` on `PATH` so its command line is observed without sending
+anything to `paper-api.alpaca.markets` under junk keys. **GitHub-side behaviour is not verified**: no push, no
+runner observation — the YAML was parsed and the two steps read back, and that is the whole of it. Consequence,
+stated so it is not a surprise: on a repo where those secrets are unset this lane is now **red** on push/PR
+instead of silently green; forks stay excluded by the `if:` already in the file. Pinned in-repo by
+`tests/unit/test_alpaca_lane.py` (subprocess exit code + message, workflow runs the script rather than raw
+pytest, install and cache key on the lock).
+
+**Measured**: suite with DB **1319 passed / 0 failed / 6 skipped** (P2-1's 1312 + 7 new tests), re-run after the
+last edit; `backend-lint.sh` exit **0** (ruff check, ruff format, mypy clean over 84 files). **G-DET not re-run,
+deliberately**: the diff is `alpaca_adapter.py`, `exceptions.py`, two test files, one script, one workflow — no
+`greta/`, no `clock/`, no `run_manager`, so neither leg's projection can move; had any of those been touched both
+legs (`p2b-gdet/`, `ec8e0f69b5b3ddf7` / `a45fccbb9f53d801`) would have been re-projected.
+
+**Not done / not proven**: the **host-level egress denylist** that G-PAPER (d) and D-9's correction name as
+P2-3's deliverable **was not built** — v2 §3 replaced "guard the hostname" with "guard the flag", so what landed
+is the choke point plus its labels, and nothing in this repo still blocks a packet to `api.alpaca.markets`.
+**Corrected on review (2026-11-29): that sentence was false** — this commit edits §0's D-9 and §1's F-34 as well, which is where the closed-status and the guard's real shape are recorded; §5 is not the only place this stage wrote.
+GitHub-side behaviour of the lane unverified. `scripts/ci/**` deliberately **not** added to this lane's path
+filters — and the reason is stronger than the one first given: `scripts/ci/**` is **already** in `backend-ci.yml`'s path filters and `tests/unit/test_alpaca_lane.py` runs the real script there, so a change to the script is covered without widening this lane's trigger surface. The
+lane's positive branch was never run against the real paper API in this session.
+
+**Two facts the first record missed, both found by the substitute reviewer from outside this session.** (a) **The
+secrets are already configured on this repo** — `ALPACA_PAPER_API_KEY`/`SECRET` and also `ALPACA_API_KEY`/`SECRET` (the
+live pair) are present as repository secrets, and three runner logs (`46222715964`, `46222378578`, `46219731462`,
+2026-11-29 ≈03:59) show the **old** bare-pytest step printing `6 passed` — **real orders against the real paper account,
+on every push, reported green**. So "this lane is red until the secrets are set" is wrong for this repo: it is red only
+on credless clones and forks, and green here, executing six paper orders per run. F-34's "runs zero tests" is scoped to
+the credless case accordingly. Whether the **live** pair belongs in this repo's secrets at all is an owner question
+raised by (b), not something to decide quietly. (b) **A behaviour change this stage caused and did not mention**: boot
+picks `mode = "paper" if has_paper_credentials else "live"` (`app.py:191`), so a deployment with the **live pair only**
+now hits the guard at `app.py:193`, which is **outside** the `try` at `:195` — startup fails instead of taking the
+warning path. Fail-closed is the right direction, and it closes a route that previously constructed a live adapter and
+connected, but it is **untested**: **P2-2's loader must handle live-only credentials explicitly** (refuse with a named
+reason during config, not fail at adapter construction) and carry a test for exactly that shape. P2-2's credential loader is
+untouched (next item, separate acceptance). No DB column, no migration, `/healthz` unchanged, no credential file
+opened and no secret value read.
 
 **Re-entry checklist**: `git log --oneline origin/main -5` → §0 plus the unmet gates → `bash
 scripts/ci/check-all.sh` (the smoke lane fails per F-27) → start at the first unmet gate.

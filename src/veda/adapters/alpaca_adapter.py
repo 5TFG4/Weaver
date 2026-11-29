@@ -8,6 +8,7 @@ Supports both paper and live trading.
 from __future__ import annotations
 
 import asyncio
+import os
 
 ADAPTER_META = {
     "id": "alpaca",
@@ -47,7 +48,7 @@ except ImportError:
     CryptoHistoricalDataClient = None  # type: ignore
     StockHistoricalDataClient = None  # type: ignore
 
-from src.veda.exceptions import SourceUnavailable  # noqa: E402
+from src.veda.exceptions import LiveTradingNotPermitted, SourceUnavailable  # noqa: E402
 from src.veda.interfaces import (  # noqa: E402
     ExchangeAdapter,
     ExchangeOrder,
@@ -67,6 +68,14 @@ from src.veda.models import (  # noqa: E402
     TimeInForce,
     Trade,
 )
+
+# P2-3 — the one opt-in that lets this module build a live client at all.
+#
+# It is read from the **process environment** deliberately: it is not a field of
+# `RunConfig`, `AlpacaConfig`, or a credentials file, so no stored run, no checked-in
+# config and no `.env` can switch it on.  Turning it on is an act performed on the
+# machine that starts the process.
+LIVE_OPT_IN_ENV = "WEAVER_ALLOW_LIVE"
 
 
 class AlpacaAdapter(ExchangeAdapter):
@@ -100,8 +109,42 @@ class AlpacaAdapter(ExchangeAdapter):
             paper: Whether to use paper trading (default True)
 
         Raises:
+            LiveTradingNotPermitted: If ``paper=False`` and ``WEAVER_ALLOW_LIVE`` is
+                not ``"1"`` in this process. No client is built and no request is sent.
             ValueError: If credentials are empty
         """
+        # P2-3 — the live-money choke point (P2 proposal v2 §3).
+        #
+        # Why here: this is the only place `_paper` is ever set, and both things that
+        # reach the exchange derive from that one flag — `TradingClient(paper=...)` in
+        # connect() (the SDK's own live/paper switch) and the hand-rolled activities
+        # URL in list_trade_activities().  Refusing at the flag covers both, which a
+        # hostname check would not (F-8: the config `base_url` is read by nothing).
+        # Checked before anything else and before any client exists, so a refused
+        # construction cannot have sent a request.
+        #
+        # LIMITS — read these before trusting this line, and do not summarise it as
+        # "live trading is isolated":
+        #   * It is A CHOKE POINT, NOT A NETWORK BOUNDARY.  It stops this code path.
+        #     A process determined to reach live trading can open its own httpx
+        #     request with the same keys and nothing here notices; there is no
+        #     egress control in this repo — a grep for denylist/allowlist/whitelist/
+        #     blocklist over src/ hits one timeframe whitelist and this comment.
+        #   * The real boundary is the one G-LIVE names (docs/RELIABILITY_PLAN.md §3):
+        #     a machine this agent cannot reach, and going live being an explicit
+        #     human act.  This guard is defence-in-depth inside one process, not that
+        #     separation.
+        #   * It is evaluated once, at construction.  Clearing the env var afterwards
+        #     cannot close a client that was already built.
+        if not paper and os.environ.get(LIVE_OPT_IN_ENV) != "1":
+            raise LiveTradingNotPermitted(
+                f"Refusing to construct a live Alpaca adapter: paper=False would target "
+                f"{self.LIVE_TRADING_URL} and this process has not opted in — "
+                f"{LIVE_OPT_IN_ENV} is not set to '1' in os.environ. "
+                f"Set {LIVE_OPT_IN_ENV}=1 only on a machine allowed to trade real money "
+                f"(paper=True needs no opt-in)."
+            )
+
         if not api_key or not api_secret:
             raise ValueError("API key and secret are required")
 

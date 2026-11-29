@@ -226,8 +226,18 @@ class TestConnect:
             call_kwargs = mock_trading.call_args[1]
             assert call_kwargs.get("paper") is True
 
-    async def test_connect_live_mode_passes_paper_false(self) -> None:
-        """connect() should pass paper=False for live adapter."""
+    async def test_connect_live_mode_passes_paper_false(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """connect() should pass paper=False for live adapter.
+
+        The opt-in is set here because P2-3 refuses a live construction without it
+        (tests/unit/veda/test_alpaca_live_guard.py).  This test asserts the flag
+        plumbing — that the adapter's paper flag reaches TradingClient — and setting
+        the variable in a test says nothing about live trading being permitted or
+        safe anywhere else.
+        """
+        monkeypatch.setenv("WEAVER_ALLOW_LIVE", "1")
         adapter = AlpacaAdapter(
             api_key="test-key",
             api_secret="test-secret",
