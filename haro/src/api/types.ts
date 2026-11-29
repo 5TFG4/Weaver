@@ -113,6 +113,12 @@ export interface BacktestResult {
   stats: BacktestStats;
   equity_curve: Array<{ timestamp: string; equity: number }>;
   fills: Array<Record<string, unknown>>;
+  /**
+   * Provenance banner, rendered by the backend's `source_banner` — the only place
+   * that string is built. Always `declared source: <source> (unverified)`: there is
+   * no verified branch, so nothing here may rewrite it or drop the `(unverified)`.
+   */
+  source_label: string;
 }
 
 // =============================================================================

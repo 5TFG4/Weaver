@@ -8,9 +8,12 @@ from __future__ import annotations
 
 from datetime import datetime
 from enum import StrEnum
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel, ConfigDict, Field, field_serializer, model_validator
+
+if TYPE_CHECKING:
+    from src.walle.models import BacktestResultRecord
 
 # =============================================================================
 # Enums
@@ -206,6 +209,28 @@ class BacktestResultResponse(BaseModel):
     stats: BacktestStatsSchema
     equity_curve: list[EquityCurvePoint]
     fills: list[dict[str, Any]]
+    # Required, with no default, and not on ``BacktestResultRecord``: the table carries no source
+    # column and D4 adds none, so the route must supply this from the run config.
+    # ``src.veda.ingest.source_banner`` is the only renderer of the string — no branch here, and no
+    # re-assembly of it in Haro either.
+    source_label: str = Field(
+        ...,
+        description="Always 'declared source: <source> (unverified)'; there is no verified branch.",
+    )
+
+    @classmethod
+    def from_record(
+        cls, record: BacktestResultRecord, *, source_label: str
+    ) -> BacktestResultResponse:
+        """Read the stored columns and add the one field the table cannot carry.
+
+        The caller renders ``source_label``; ``src.veda.ingest.source_banner`` renders it there
+        and nowhere else.
+        """
+        stored = {
+            name: getattr(record, name) for name in cls.model_fields if name != "source_label"
+        }
+        return cls(source_label=source_label, **stored)
 
 
 # =============================================================================

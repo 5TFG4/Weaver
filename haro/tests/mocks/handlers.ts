@@ -50,6 +50,7 @@ export const mockRuns: Run[] = [
 
 export const mockBacktestResult: BacktestResult = {
   run_id: "run-1",
+  source_label: "declared source: coinbase (unverified)",
   start_time: "2026-02-01T10:00:00Z",
   end_time: "2026-02-01T10:05:00Z",
   timeframe: "1h",

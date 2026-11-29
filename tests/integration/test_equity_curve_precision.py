@@ -28,6 +28,7 @@ import pytest
 from src.glados.schemas import BacktestResultResponse
 from src.glados.services.run_manager import RunManager
 from src.greta.models import BacktestResult, BacktestStats
+from src.veda.ingest import source_banner
 from src.walle.models import BacktestResultRecord
 from src.walle.repositories.result_repository import ResultRepository
 
@@ -138,9 +139,8 @@ class TestEquityCurveBoundary:
         assert str(stored) == "100100.3333333333333333333333333333"
 
         # API exit: a number, rounded at the boundary and nowhere earlier.
-        point = json.loads(BacktestResultResponse.model_validate(loaded).model_dump_json())[
-            "equity_curve"
-        ][1]
+        wire = BacktestResultResponse.from_record(loaded, source_label=source_banner("coinbase"))
+        point = json.loads(wire.model_dump_json())["equity_curve"][1]
         assert isinstance(point["equity"], float)
         assert point["equity"] == float(Decimal("100100.3333333333333333333333333333"))
         # Unrelated field must not move with this change.

@@ -8,6 +8,7 @@ Tests the end-to-end backtest pipeline:
 4. Verify events and results
 """
 
+import logging
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
@@ -268,3 +269,34 @@ class TestBacktestFlow:
         assert "total_return" in db_result.stats
         assert isinstance(db_result.equity_curve, list)
         assert len(db_result.equity_curve) > 0
+
+    async def test_backtest_labels_provenance_as_declared(
+        self,
+        run_manager: RunManager,
+        seeded_bars: list[Bar],
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        """D4: the backtest side names its source but never certifies it.
+
+        ``data_source`` here is hand-written into the run config, which is exactly
+        the case a "verified" label would have lied about.
+        """
+        run = await run_manager.create(
+            RunCreate(
+                strategy_id="test-strategy",
+                mode=RunMode.BACKTEST,
+                config={
+                    "symbols": ["BTC/USD"],
+                    "timeframe": "1m",
+                    "data_source": "coinbase",
+                    "backtest_start": datetime(2024, 1, 1, 9, 30, tzinfo=UTC).isoformat(),
+                    "backtest_end": datetime(2024, 1, 1, 9, 35, tzinfo=UTC).isoformat(),
+                },
+            )
+        )
+
+        with caplog.at_level(logging.INFO, logger="src.glados.services.run_manager"):
+            await run_manager.start(run.id)
+
+        assert "declared source: coinbase (unverified)" in caplog.text
+        assert "verified" not in caplog.text.replace("unverified", "")

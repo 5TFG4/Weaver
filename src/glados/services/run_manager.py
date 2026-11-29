@@ -33,6 +33,7 @@ from src.greta.greta_service import GretaService
 from src.greta.models import BacktestResult
 from src.marvin.strategy_loader import StrategyLoader
 from src.marvin.strategy_runner import StrategyRunner
+from src.veda.ingest import source_banner
 from src.walle.repositories.bar_repository import BarRepository
 from src.walle.repositories.result_repository import ResultRepository
 from src.walle.repositories.run_repository import RunRepository
@@ -502,6 +503,16 @@ class RunManager:
 
         # 1. Load strategy
         strategy = self._strategy_loader.load(run.strategy_id)
+
+        # Provenance, as the backtest sees it: bars carry no source column and
+        # save_bars skips conflicts, so this line can only name what was declared.
+        logger.info(
+            "run %s backtest %s %s: %s",
+            run.id,
+            run.config.get("symbols"),
+            run.config.get("timeframe"),
+            source_banner(run.config.get("data_source")),
+        )
 
         # 2. Create per-run instances
         greta = GretaService(

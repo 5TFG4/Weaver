@@ -586,3 +586,58 @@ class TestResultsEndpoint:
         assert isinstance(fills, list)
         assert len(fills) == 1
         assert fills[0]["symbol"] == "BTC/USD"
+
+    def _create_run(self, client: TestClient, config: dict[str, object]) -> str:
+        """Create a backtest run carrying ``config`` and return its id."""
+        response = client.post(
+            "/api/v1/runs",
+            json={
+                "strategy_id": "test-strategy",
+                "mode": "backtest",
+                "config": {
+                    "symbols": ["BTC/USD"],
+                    "timeframe": "1m",
+                    "backtest_start": "2024-01-01T09:30:00+00:00",
+                    "backtest_end": "2024-06-30T09:30:00+00:00",
+                    **config,
+                },
+            },
+        )
+        assert response.status_code == 201
+        return str(response.json()["id"])
+
+    def test_result_carries_the_declared_source_banner(self, client: TestClient) -> None:
+        """D4: the banner reaches the UI, not just the log, and says exactly what it means.
+
+        The text is pinned here and in ``haro/tests/unit/components/BacktestStatsCard.test.tsx``
+        so the two ends cannot drift apart.
+        """
+        run_id = self._create_run(client, {"data_source": "coinbase"})
+        self._seed_result(client, run_id)
+
+        response = client.get(f"/api/v1/runs/{run_id}/results")
+
+        assert response.json()["source_label"] == "declared source: coinbase (unverified)"
+
+    def test_undeclared_source_says_unknown_and_is_not_blank(self, client: TestClient) -> None:
+        """A run that declared nothing gets source_banner's own "unknown", never a default here."""
+        run_id = self._create_run(client, {})
+        self._seed_result(client, run_id)
+
+        declared = client.get(f"/api/v1/runs/{run_id}/results").json()["source_label"]
+        # A result whose run record is gone follows the same rule.
+        self._seed_result(client, "test-run-orphan-result")
+        orphan = client.get("/api/v1/runs/test-run-orphan-result/results").json()["source_label"]
+
+        assert declared == "declared source: unknown (unverified)"
+        assert orphan == "declared source: unknown (unverified)"
+
+    def test_result_never_claims_verification(self, client: TestClient) -> None:
+        """No body field may read as a verified source (D4-proposal v3, v2-delta row 2)."""
+        run_id = self._create_run(client, {"data_source": "coinbase"})
+        self._seed_result(client, run_id)
+
+        body = client.get(f"/api/v1/runs/{run_id}/results").text
+
+        assert "declared source:" in body
+        assert "verified" not in body.replace("unverified", "")

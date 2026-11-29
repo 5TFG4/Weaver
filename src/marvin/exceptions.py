@@ -4,6 +4,8 @@ Marvin Exceptions
 Custom exceptions for strategy loading and execution.
 """
 
+from pathlib import Path
+
 
 class MarvinError(Exception):
     """Base exception for Marvin module."""
@@ -37,3 +39,20 @@ class CircularDependencyError(MarvinError):
         self.cycle = cycle
         cycle_str = " → ".join(cycle)
         super().__init__(f"Circular dependency detected: {cycle_str}")
+
+
+class SymbolDomainViolation(MarvinError):
+    """Raised when a strategy declares symbols this system cannot source.
+
+    Distinct from a scan failure on purpose: ``PluginStrategyLoader`` skips any file
+    that merely fails to parse, and a canonical violation routed through that path
+    would look like a strategy that never existed.  Carrying the path, the id and the
+    offending list is what lets a caller report *why* a strategy is missing.
+    """
+
+    def __init__(self, path: Path, strategy_id: str, declared: object, reason: str) -> None:
+        self.path = path
+        self.strategy_id = strategy_id
+        self.declared = declared
+        self.reason = reason
+        super().__init__(f"{path.name} (strategy id '{strategy_id}'): {reason}")

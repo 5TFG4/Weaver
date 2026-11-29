@@ -200,8 +200,17 @@ class TestSampleStrategyConfigSchema:
         assert len(items["enum"]) >= 3
 
     def test_symbols_enum_contains_expected_tickers(self) -> None:
+        """D4: the declared set is limited to what ingestion can actually fill.
+
+        This expectation used to name SPY/AAPL/MSFT.  No ingestion path can source
+        a stock (F-9), and run creation validates against this enum, so the honest
+        set is the crypto pairs — see ``src/veda/ingest/canonical.py``.
+        """
         from src.marvin.strategies.sample_strategy import STRATEGY_META
+        from src.veda.ingest.canonical import CANONICAL_SYMBOLS
 
         enum = STRATEGY_META["config_schema"]["properties"]["symbols"]["items"]["enum"]
-        for ticker in ["BTC/USD", "ETH/USD", "SPY", "AAPL", "MSFT"]:
-            assert ticker in enum, f"{ticker} missing from symbols enum"
+        assert set(enum) == {"BTC/USD", "ETH/USD", "SOL/USD"}
+        assert set(enum) <= set(CANONICAL_SYMBOLS)
+        for ticker in ["SPY", "AAPL", "MSFT"]:
+            assert ticker not in enum, f"{ticker} cannot be ingested and must not be offered"

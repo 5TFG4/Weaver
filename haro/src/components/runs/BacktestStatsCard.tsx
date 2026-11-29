@@ -52,6 +52,11 @@ export function BacktestStatsCard({ result }: BacktestStatsCardProps) {
   return (
     <div data-testid="backtest-stats">
       <h3 className="text-lg font-semibold text-white mb-3">Statistics</h3>
+      {/* The provenance banner is printed, never assembled: the backend sends the whole
+          string and it always says the source is unverified (veda/ingest source_banner). */}
+      <p className="text-amber-400 text-xs mb-3" data-testid="source-label">
+        {result.source_label}
+      </p>
       <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
         {items.map((item) => (
           <div

@@ -32,7 +32,9 @@ STRATEGY_META = {
                 "type": "array",
                 "items": {
                     "type": "string",
-                    "enum": ["BTC/USD", "ETH/USD", "SPY", "AAPL", "MSFT"],
+                    # Declared subset of src.veda.ingest.canonical.CANONICAL_SYMBOLS;
+                    # the loader keeps it as declared and rejects anything outside it.
+                    "enum": ["BTC/USD", "ETH/USD", "SOL/USD"],
                 },
                 "description": "Trading symbols",
             },

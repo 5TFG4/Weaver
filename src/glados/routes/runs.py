@@ -18,6 +18,7 @@ from src.glados.schemas import (
     RunStatus,
 )
 from src.glados.services.run_manager import Run, RunManager
+from src.veda.ingest import source_banner
 from src.walle.repositories.result_repository import ResultRepository
 
 router = APIRouter(prefix="/api/v1/runs", tags=["runs"])
@@ -143,6 +144,7 @@ async def start_run(
 @router.get("/{run_id}/results", response_model=BacktestResultResponse)
 async def get_run_results(
     run_id: str,
+    run_manager: RunManager = Depends(get_run_manager),
     result_repository: ResultRepository | None = Depends(get_result_repository),
 ) -> BacktestResultResponse:
     """Get backtest results for a completed run."""
@@ -159,4 +161,7 @@ async def get_run_results(
             detail=f"No results found for run: {run_id}",
         )
 
-    return BacktestResultResponse.model_validate(record)
+    # A run that declared nothing is source_banner's "unknown", not a default invented here.
+    run = await run_manager.get(run_id)
+    declared = run.config.get("data_source") if run is not None else None
+    return BacktestResultResponse.from_record(record, source_label=source_banner(declared))

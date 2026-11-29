@@ -2,7 +2,7 @@
 
 > Authoritative for the work order (D0…D5, then P2) and the gates below; it **supersedes the
 > M15→M16→M17 ordering** in `MILESTONE_PLAN.md`, which stays authoritative for history/counts.
-> Budget 254 lines — the value `wc -l` reports at this commit, restated whenever it changes rather
+> Budget 267 lines — the value `wc -l` reports at this commit, restated whenever it changes rather
 > than quietly exceeded (chain 150→190→200→203→217→236→254 as defects and stage records were verified;
 > each increase was paid by deleting stale narrative, never by dropping a `file:line`). Adding a line
 > still means deleting one. No sibling document.
@@ -48,6 +48,8 @@ Line-by-line on 2026-11-28 @ `fb68da8`. Corrected 2026-11-28 after external revi
 | F-21 | **A unit test reaches the broker**: `tests/unit/glados/services/test_event_pipeline.py::TestLiveFetchWindowClosedLoop` makes a real HTTP call through `alpaca/common/rest.py:201`, and the run logs `VedaService connect failed (mode=paper)` — this is one of the three D0 failures (the other two are F-22), and it is F-20 made visible | `baseline.md`, `glados/app.py:129` | D5 |
 | F-24 | **Fast-failing detached work is invisible, and a test leans on it.** `task_utils.py:30-38` discards a task from `ctx.pending_tasks` in its done-callback and only logs the exception, so anything finishing before a drain can never reach `drain_errors` (`run_manager.py:564`, helper `task_utils.py:46-66`) — seen live: `AttributeError` swallowed, run still COMPLETED. `tests/fixtures/strategies.py:156` sends `side="buy"` as a plain `str` while `strategy_runner.py:216` reads `.value` (`StrategyAction` is a plain frozen dataclass, `base_strategy.py:38`, nothing coerces it), so every order from that fixture raises and vanishes, while `test_backtest_flow.py::test_backtest_processes_strategy_actions` asserts only status + 3 events — never an order or fill — and CI runs it (`backend-ci.yml:82`) | `task_utils.py:30-38`, `strategies.py:156`, `strategy_runner.py:216` | D5 |
 | F-25 | **`equity_curve` loses precision into the DB**: in-memory is `Decimal` (`greta_service.py:543`) but persistence writes `float(point[1])` (`run_manager.py:205-208`), so the stored curve the UI reads is not the curve the ledger computed | `run_manager.py:205-208` | **D3 ✓ `9b9080c`** (storage exact, wire still float; pre-D3 rows stay float-rounded) |
+| F-27 | **Compose Smoke can never pass on a GitHub runner as configured**: `docker/docker-compose.yml:9,32` bind-mounts host `/etc/timezone` and `runc` fails to mount it (`OCI runtime create failed … error mounting "/etc/timezone"`), so the lane dies before the app starts. This **falsifies D1's attribution**, which blamed this nested-container host alone | PR #20 run 46204874321 | D1b |
+| F-28 | **E2E image build fails**: `playwright/driver/node: error while loading shared libraries: libatomic.so.1` — no e2e test has ever run in CI | PR #20 run 46204874343 | D1b |
 | F-26 | **Only the market-order-at-`open` fill is time-honest; the rest of the fill model reads the bar that is still forming.** `fill_at="close"` fills at the current bar's `close` and `"vwap"` at `(high+low+close)/3`, and `_limit_can_fill`/`_stop_triggered` decide from the current bar's `low`/`high` — prices that exist only after the tick that queued the order, so a limit/stop backtest is front-running its own trigger. F-3's "fill prices are honest" and D3's open-marking are narrowed to **market orders at the default `fill_at=open`** | `greta/fill_simulator.py:102-113`, `:115-125`, `:127-137` | D4b |
 | F-23 | **Backtest ids are `uuid4`**: with no `client_order_id` from the strategy (none of `src/marvin` sets one), Greta falls back to `f"backtest-{uuid4()}"` (`:345`) and `order_id = str(uuid4())` (`:399`, which is only the pending-order key and `orders.Placed` id — the id inside `fills` comes from `:345`, since `fill_simulator.py:63` assigns `order_id=intent.client_order_id`), so two correct runs have no comparable ids; P2 must fix **both** sites, not stop at `:345`. D2's G-DET compares them by relabeling instead | `greta_service.py:345,399`, `greta/models.py:48-57` | P2 |
 | F-22 | **Two tests fail on the resolved dependency set; which side is at fault is undiagnosed.** Observed: with `fastapi==0.165.0` (allowed by `requirements.txt:6`'s `>=0.109.0`) the tests' `[getattr(r,"path",None) for r in app.routes]` sees 8 `fastapi.routing._IncludedRouter` entries with no `.path`, so only the 4 docs routes are visible; reproduced outside pytest, and the routers *are* registered (`app.py:393-400`, `health.py:13`). **Not established**: whether the app regressed, the test introspection was always fragile, or both | `baseline.md`, `tests/unit/glados/test_app.py:63` | D5 item 4 |
@@ -68,30 +70,33 @@ script and advertised `--keep-up` / `--no-build` that no code parses; corrected 
 `compose-smoke.sh:15-51,58-75`, then run for real under D1 (§5: fails on this host, for a host
 reason).
 
+**D1b · Make the smoke/e2e lanes reachable** (F-27, F-28 — fallout measured by G-CI, not predicted).
+Drop the `/etc/timezone` bind-mount; add `libatomic1` to the e2e image. **Gate G-LANES**: both lanes
+reach the application. Outcome may stay red; it must be red **about the app**, not about setup.
+
 **D1 · Restore the pipeline — code side done 2026-11-28; run half deliberately open.**
 `push: branches: [main]` on `backend-ci.yml` / `frontend-ci.yml`; `scripts/ci/**` in all four path
 filters, plus `docker/backend/requirements*.txt` in backend's — a dependency-set change must run the
 job that consumes it (added only after review caught its absence). `compose-smoke.yml` and `e2e.yml`
-keep `workflow_dispatch` + `pull_request`, so they never run on a `main` push: the scope choice the
-reviewer weighed, leaving out any `main`-side smoke/e2e check, while a `scripts/ci/**` change does now
-run the fast lanes and can fail them. Nothing here *prevents* a push; a run is an observation. Backend CI installs from the new `requirements.lock.txt`, whose path
-is hashed into the cache key; versions come from the `==` pins, not the key (`restore-keys: pip-`
-still warm-restores older caches, which is only a speed concern because pip re-installs the pins).
-`Dockerfile` and `requirements*.txt` are
-untouched — a test-environment snapshot, not deployment parity. F-22 is untouched here and
-**owned by D5 item 4**: the lock pins the failing set, it does not excuse it.
+keep `workflow_dispatch` + `pull_request`, so no `main`-side smoke/e2e check exists — the scope choice
+the reviewer weighed. Backend CI installs from `requirements.lock.txt`, whose path is
+hashed into the cache key while the `==` pins decide versions (`restore-keys: pip-` warm-restores
+older caches — a speed concern only, since pip re-installs the pins). `Dockerfile` and
+`requirements*.txt` are untouched: a test-environment snapshot, not deployment parity. F-22 is
+untouched here and **owned by D5 item 4**.
 **Gate G-CI**: **configured, statically checked** — 9 throwaway assertions (output in §5), no
-permanent test file. That is a statement about text I just wrote: it could only fail if the edit
-itself failed, and it shows the trigger is configured, not that it fires. Run half **not met**: a real
+permanent test file — a statement about text I wrote: it shows the trigger is configured, not that it
+fires. Run half **not met**: a real
 `main` push (not authorized) plus two named triggered runs in §5.
 
-**D2 · Determinism — DONE (`fa9aca8`, `3332b8c`).** Drain moved into the tick handler via
-one helper used by all three loops; errors from tasks **still pending at a drain** are carried forward, while anything that fails faster than the drain sees it stays invisible (F-24, owned by D5) — the per-tick drain narrows that window and does not close it. The 30 s callback
-timeout was left untouched on measured grounds (~4.9 → ~6.3 ms/tick on Postgres). The backpressure
-mechanism and its residue are gone (`backtest.py` fields, `stop()`, the three methods, two `_tick_loop`
-branches), as are its three tests — plus `test_progress_increases_during_run` had to be rewritten,
-because it used backpressure merely to sample progress: deleting a mechanism can reach tests that are
-not about it.
+**D2 · Determinism — DONE (`fa9aca8`, `3332b8c`).** Drain moved into the tick handler via one helper
+used by all three loops; errors from tasks **still pending at a drain** are carried forward, while
+anything failing faster than the drain sees it stays invisible (F-24, owned by D5) — narrowing, not
+closing. The 30 s callback timeout stayed on measured grounds (~4.9 → ~6.3 ms/tick on Postgres).
+Backpressure and its residue are gone (`backtest.py` fields, `stop()`, three methods, two
+`_tick_loop` branches) with its three tests, and `test_progress_increases_during_run` — which used
+backpressure only to sample progress — had to be rewritten: deleting a mechanism can reach tests that
+are not about it.
 **G-DET (standing, not a one-off)**: 3 runs, no jitter → identical on **both** legs — all ten
 `SimulatedFill` fields in declaration order, the two uuid ids through **one shared** first-appearance
 relabel map (until F-23 lands), the full `equity_curve`, **and a non-zero fill count**; plus the 0–4 ms
@@ -100,35 +105,31 @@ proves is self-consistency — same config, same result — not correctness**; t
 nothing about whether the numbers are right. Reference tripwire for catching drift: the relabeled
 projection at `fa9aca8` hashes to `sha256` **prefix** `1dc752ea98493ed6` (first 16 hex chars of the SHA-256 of the canonical JSON — compare against a prefix, not a full digest; 4 fills + 48 equity points, 6 runs → 1 projection), and the projection itself is stored beside it at `scratch/d0-baseline-20261128/d2/projection_fa9aca8.json` so a later stage can diff what changed, not just learn that something did. **D3 moved it on purpose**: the same 6 runs post-D3 hash to `f1d084bff80ca580` (projections at `scratch/d0-baseline-20261128/d3-gdet/projection_d3_{before,after}.json`; before == `1dc752ea98493ed6`, so the harness invocation is identical), same G-DET verdict GREEN on both legs, same 4 fills and 48 equity points, and every fill one bar later at `42110.000000000` because the window no longer hands the strategy its own forming bar. Reproducing it needs the harness at `scratch/d0-baseline-20261128/d2/`, which is **not in
 the repo** — promoting those 530 lines into maintained code was considered and rejected as the larger
-cost, so if a later session cannot find them, this line is a memory, not a gate — and a stage that cannot run it records **gate not executed**, never a pass or an exemption.
+cost, so if a later session cannot find them, this line is a memory, not a gate — and a stage that cannot run it records **gate not executed**, never a pass or an exemption. **D4 left it where D3 put it**: the 6 post-D4 runs hash to the same `f1d084bff80ca580`, byte-identical to D3's after-projection, artifact at `scratch/d0-baseline-20261128/d4-gdet/projection_d4.json` (the stored projection's own bytes are what hash to that prefix).
 **Duty**: any stage touching `greta/`, `run_manager` or `clock/` runs G-DET + the jitter control + this
-hash, and must list every difference and attribute it to that stage's intended change — D3 will change
-this hash on purpose, and recording the new value is part of its gate.
-**D3 · Time semantics, redesigned not flipped (~half day).** `<=`→`<` **alone is wrong**: since
-fills already land on bar T+1's open (F-3), shifting the window left would make backtests fill one
-bar later than reality — pessimistic bias replacing optimistic bias. Choose one convention and make
-the chain agree: either (a) `ts` = bar open, windows expose only bars strictly before `ts`, fills on
-the next `advance_to` (keeps today's fill behaviour, drops the forming bar's `high/low/volume`); or
-(b) `ts` = bar close. Close F-19 as well: no `as_of` must never mean "unfiltered cache". Warm-up
-shortfall is **separate and pre-existing** (after (a) one extra tick, not `slow_period`).
+hash, and must list every difference and attribute it to that stage's intended change.
+**D3 · Time semantics, redesigned not flipped — DONE (result below).** `<=`→`<` **alone is wrong**:
+fills already land on bar T+1's open (F-3), so shifting the window left just trades one bias for
+another. One convention had to be chosen and the chain made to agree; F-19 closed with it — no `as_of`
+must never mean "unfiltered cache". Warm-up shortfall is **separate and pre-existing** (one extra
+tick, not `slow_period`).
 **Gate G-WINDOW**: three assertions, each red on `main` before the change — every bar a strategy sees
 at tick T is finalized as of T; the no-`as_of` path cannot return future bars; and **the equity point at
 T uses only prices already known at T**, because marking on the forming bar is the same timestamp error
 as the window filter and the window half can pass without it.
 
-**D4 · Ingestion (~1 day).** One module: source payload → canonical `Bar` → `save_bars`. Unique
-`(symbol, timeframe, timestamp)` (`walle/models.py:101`) plus `ON CONFLICT DO NOTHING`
-(`bar_repository.py:97-98`) mean a revised candle never overwrites, and no `source`/`ingested_at`
-column exists: decide once (immutable → keep it; refreshable → `source` joins the key), never keep DO
-NOTHING while expecting refresh. The alias table and timeframe whitelist live here and **generate**
-the strategy `config_schema` enum (F-17); unknown timeframe raises (no silent 1m fallback,
-`market_data_service.py:75-82`); three pre-insert asserts (tz-aware; aligned to `tf` — greta fetches by
-exact key at `:229`, so a misaligned bar is invisible and the previous one is reused; `ts <= now - tf`);
-after insert diff expected vs `get_bars` reporting `{requested, inserted, existing,
-missing_intervals}` (what makes F-16 visible) and stamp source + fetch time, since backtest data and
-paper fills come from **different venues**.
-**Gate G-INGEST**: a real symbol with ≥1 year ingested, gaps reported; offline fixtures for wrong
-granularity, misaligned timestamp, unconfirmed bar.
+**D4 · Ingestion — DONE (result in the record below).** Unique `(symbol, timeframe, timestamp)`
+(`walle/models.py:101`) plus `ON CONFLICT DO NOTHING` (`bar_repository.py:97-98`) settled it as
+**immutable bars**: a revised candle never overwrites and no `source`/`ingested_at` column was added.
+The label is therefore **always** `declared source: <x> (unverified)`, with no verified branch —
+backtest bars and paper fills come from **different venues** for the same symbol, and without that
+wording a result reads as "this is what it earns on Alpaca". The symbol table and timeframe whitelist
+live here and **generate** the strategy `config_schema` enum (F-17); unknown timeframe raises (no silent
+1m fallback, `market_data_service.py:75-82`); three pre-insert asserts (tz-aware; aligned to `tf`, since
+greta fetches by exact key at `:229` and a misaligned bar silently reuses the previous one; `ts <= now -
+tf`); the report's five counters are what make F-16 visible. **Gate G-INGEST**: ≥1 year of a real symbol
+ingested with gaps reported; offline fixtures for wrong granularity, misaligned timestamp, unconfirmed
+bar.
 
 **D4b · Costs and cash (~half day, this is what makes numbers mean anything).** Inject
 `fill_config` + `initial_cash` from `run.config` into `GretaService` (`run_manager.py:502-506`
@@ -211,44 +212,56 @@ volume, dev compose untouched): lint 0 · migrations 0 · `backend-test.sh` **3 
 frontend **202/202** + eslint clean. Skips need a real key; failures are F-21/F-22 — README's milestone
 log and `MILESTONE_PLAN.md` claim an **"all green" that is false**.
 
+**D4, measured 2026-11-28, re-measured 2026-11-29 post-fix** (`src/veda/ingest/`): symbol table injected
+**after** `literal_eval`; subsets never widen, `"enum": []` refused, broken imports still discover.
+Ruling 2026-11-29: a canonical refusal stays **visible** (`list_rejected()` + `logger.error`), not the
+scan's skip. BTC/USD 1h 2025-11-20→2026-11-28 twice: run 1 `{requested 8948, inserted 8948, existing 0,
+pre_existing_unknown 0, missing_intervals 5}`, run 2 `{inserted 0, existing 8948, pre_existing_unknown
+8948, missing_intervals 5}` — G-INGEST met. `SELECT DISTINCT timeframe` = `1h` alone (8948 rows, min
+2025-11-20, max 2026-11-28); SQL's `generate_series` grid over 8953 slots names the same 5:
+`2026-05-08T02→06Z`, contiguous. Gap: old and new forms agree only because every stored row is on-grid;
+a misaligned row made the row-count form under-report (red-pinned). Live data also surfaced the spill
+and bind-param defects. Suite with DB **3 failed / 1207 passed / 6 skipped**: same 3 (F-21/F-22); delta
+is new tests (+94 over D3, concurrent work incl.); lint + mypy clean; G-DET unchanged. Flips:
+`test_sma_strategy.py:433-450` **plus its unlisted twin `test_sample_strategy.py:191-207`**, both
+asserting SPY/AAPL/MSFT — no source can fill those.
+
 **D3, same day** (`9b9080c`, both reviewers signed the diff): convention chosen — `ts` = bar open,
 window exposes `ts < tick.ts`, marks use `bar.open`, market-fill timing unchanged. Verified: canonical
 suite with DB **3 failed / 1113 passed / 6 skipped** (= D0 baseline + 11 new tests, no new failures);
 `tests/integration` with DB 59 passed / 0 failed; lint + mypy clean; G-DET projection
 `1dc752ea98493ed6` → `f1d084bff80ca580` with both legs green, jitter 3/3, 4 fills, 48 equity points.
 Still open after it: **F-24** (fast failures invisible) and **F-26** (limit/stop and `close`/`vwap`
-fills) are not closed; pre-D3 stored rows are float-rounded and cannot be recovered; the API wire
-remains a float for display — exactness lives in storage. Not proven: the realtime/paper clock path,
-which has no test coverage (the runner's `as_of` change reaches it as shared code).
+fills) are not closed; pre-D3 stored rows are float-rounded and cannot be recovered. Not proven: the
+realtime/paper clock path, which has no test coverage (the runner's `as_of` change reaches it).
 
 **D1, same day**: `compose-smoke.sh` ran once and **failed** — images built, `db` healthy, then the
 backend container could not start because this host's `/etc/timezone` is a **directory** while
-`docker-compose.yml:9-10,32-33` bind-mounts it as a file. Property of this nested-container host, not
-the repo; whether it passes on a normal host stays **unverified**. `trap` cleanup held (nothing left
-behind). The lock (87 pins) installs into an empty venv and reproduces D0 exactly; its first draft was
-broken by `uv pip freeze 2>&1` folding a stderr line into the file, caught by the install.
+`docker/docker-compose.yml:9,32` and `docker/docker-compose.dev.yml:12,36` bind-mount it as a file (my earlier citation `docker-compose.yml:9-10,32-33` had the wrong path and range — corrected, not quietly reused). Recorded then as a property of this
+nested-container host — **that attribution was wrong**: PR #20 hit the same mount failure on a GitHub
+runner (F-27), so it is the compose file and the lane is unrunnable everywhere as written. `trap` cleanup held (nothing left
+behind). The lock (87 pins) installs into an empty venv and reproduces D0 exactly.
 
 **G-CI offline evidence** (`scratch/d0-baseline-20261128/d1-yaml-check.py`, exit 0, all 9 PASS):
 push→main on both fast lanes; `scripts/ci/**` in all four PR filters and in both push filters;
-backend's two events cover `requirements*.txt`; smoke/e2e still PR+manual; `RESULT: all assertions
-hold`.
+backend's two events cover `requirements*.txt`; smoke/e2e still PR+manual.
 
 **G-REPRO qualifier**: the lock was frozen *from* the D0 environment, so "a lock-only venv reproduces
-D0 exactly" proves the freeze is **complete**, not that CI is reproducible. Reproducible CI would also
-need the runner image pinned; `alpaca-integration.yml:42,46` still installs unpinned
-`requirements.dev.txt`, so today's claim covers **backend-ci only**.
+D0 exactly" proves the freeze is **complete**, not that CI is reproducible: that would also need the
+runner image pinned, and `alpaca-integration.yml:42,46` still installs unpinned `requirements.dev.txt`.
 
 **D2, measured 2026-11-28.** The pre-registered red-first check **failed**: with no jitter the old
 code was already 3/3 identical on both legs, so the gate could not distinguish old from new; the
-deciding gate moved to the 0–4 ms jitter control, **red before (fills 13/16/14) → 3/3 identical after**,
-and the no-jitter comparison became a regression guard that also requires a non-zero fill count (4).
-Suite after the deletion: **3 failed / 1102 passed / 6 skipped** — the baseline minus the three deleted
-tests, nothing new.
+deciding gate moved to the 0–4 ms jitter control, **red before (fills 13/16/14) → 3/3 identical
+after**, Suite after the deletion: **3 failed / 1102 passed / 6 skipped** — baseline minus the three
+deleted tests.
 
 **Still unverified**: `tests/e2e` and `tests/ci`; `TEST_COVERAGE.md`'s three hand-copied numbers; GitHub
 secrets and branch protection; whether `alpaca-integration` ever ran; the ≤50 mock-test estimate;
-G-PAPER's `PA` prefix (memory-based, check Alpaca docs); the **G-CI run half** — no push, no runs.
+G-PAPER's `PA` prefix (memory-based, check Alpaca docs); **G-CI run half MET 2026-11-29**, PR #20, four named triggered runs: Backend CI **failure**
+(`3 failed, 1113 passed, 6 skipped` — the same F-21/F-22 three, so CI now reports reality instead of
+staying silent), Frontend CI **success**, Compose Smoke **failure** before the app starts (F-27), E2E
+**failure** during image build (F-28). CI being green was never the gate; CI being *observable* was.
 
 **Re-entry checklist**: `git log --oneline origin/main -5` → §0 plus the unmet gates → `bash
-scripts/ci/check-all.sh` (the README door is fixed; the smoke script itself fails only on this host) →
-start at the first unmet gate.
+scripts/ci/check-all.sh` (the smoke lane fails per F-27) → start at the first unmet gate.
