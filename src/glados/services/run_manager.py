@@ -28,10 +28,12 @@ from src.glados.clock.base import BaseClock, ClockTick
 from src.glados.clock.realtime import RealtimeClock
 from src.glados.exceptions import RunNotFoundError, RunNotStartableError
 from src.glados.schemas import RunCreate, RunMode, RunStatus
+from src.glados.task_utils import drain_pending_tasks
 from src.greta.greta_service import GretaService
 from src.greta.models import BacktestResult
 from src.marvin.strategy_loader import StrategyLoader
 from src.marvin.strategy_runner import StrategyRunner
+from src.veda.ingest import source_banner
 from src.walle.repositories.bar_repository import BarRepository
 from src.walle.repositories.result_repository import ResultRepository
 from src.walle.repositories.run_repository import RunRepository
@@ -174,12 +176,13 @@ class RunManager:
             timeframe=result.timeframe,
             symbols=result.symbols,
             final_equity=str(result.final_equity),
-            simulation_duration_ms=result.simulation_duration_ms,
+            # D5 deleted the timed-duration field: nothing ever timed the run, so the
+            # column held a constant 0.  The record's own default keeps that column
+            # filled without the API claiming a measurement it never made.
             total_bars_processed=result.total_bars_processed,
             stats={
                 "total_return": float(result.stats.total_return),
                 "total_return_pct": float(result.stats.total_return_pct),
-                "annualized_return": float(result.stats.annualized_return),
                 "sharpe_ratio": float(result.stats.sharpe_ratio)
                 if result.stats.sharpe_ratio is not None
                 else None,
@@ -198,12 +201,15 @@ class RunManager:
                 if result.stats.profit_factor is not None
                 else None,
                 "total_bars": result.stats.total_bars,
-                "bars_in_position": result.stats.bars_in_position,
                 "total_commission": float(result.stats.total_commission),
                 "total_slippage": float(result.stats.total_slippage),
             },
             equity_curve=[
-                {"timestamp": point[0].isoformat(), "equity": float(point[1])}
+                # F-25: written as a string, not float(point[1]).  The curve is Decimal
+                # in memory and JSONB would otherwise store the float-collapsed digits,
+                # so the curve the UI reads would not be the curve the ledger computed.
+                # ResultRepository.get_by_run_id parses it back.
+                {"timestamp": point[0].isoformat(), "equity": str(point[1])}
                 for point in result.equity_curve
             ],
             fills=[
@@ -252,11 +258,13 @@ class RunManager:
 
         # 3. Drain pending tasks — tasks may spawn children (e.g.
         #    fetch_window → on_data_ready → handle_place_order).
-        #    Snapshot + explicit removal avoids set-mutation races.
-        while ctx.pending_tasks:
-            snapshot = list(ctx.pending_tasks)
-            await asyncio.gather(*snapshot, return_exceptions=True)
-            ctx.pending_tasks -= set(snapshot)
+        #    Returned errors are deliberately ignored here: cleanup runs after the
+        #    executor has already decided the terminal state, and cleanup changing
+        #    that verdict would make the outcome depend on teardown timing.  The
+        #    failures themselves are no longer lost — spawn_tracked_task leaves a
+        #    failed task in the set until a drain reaps it (F-24), so a fast failure
+        #    is collected by the executor's own drain at :579 and decides the run.
+        await drain_pending_tasks(ctx.pending_tasks)
 
         # 4-5. Unsubscribe (safe now — all tasks complete)
         await ctx.runner.cleanup()
@@ -498,6 +506,16 @@ class RunManager:
         # 1. Load strategy
         strategy = self._strategy_loader.load(run.strategy_id)
 
+        # Provenance, as the backtest sees it: bars carry no source column and
+        # save_bars skips conflicts, so this line can only name what was declared.
+        logger.info(
+            "run %s backtest %s %s: %s",
+            run.id,
+            run.config.get("symbols"),
+            run.config.get("timeframe"),
+            source_banner(run.config.get("data_source")),
+        )
+
         # 2. Create per-run instances
         greta = GretaService(
             run_id=run.id,
@@ -535,11 +553,18 @@ class RunManager:
             )
 
             # 4. Wire tick handler
+            tick_errors: list[BaseException] = []
+
             async def on_tick(tick: ClockTick) -> None:
                 # a. Greta advances (processes orders, updates prices)
                 await greta.advance_to(tick.ts)
                 # b. Strategy processes tick (may emit events)
                 await runner.on_tick(tick)
+                # c. Await this tick's spawned work before the next tick is
+                #    emitted.  Without it, tick N+1 can run while tick N's
+                #    order handling is still in flight, so the outcome depends
+                #    on event-loop scheduling and DB commit latency.
+                tick_errors.extend(await drain_pending_tasks(ctx.pending_tasks))
 
             clock.on_tick(on_tick)
 
@@ -551,12 +576,9 @@ class RunManager:
             #    Tasks may spawn children (fetch_window → on_data_ready
             #    → handle_place_order).  Done-callbacks remove finished
             #    tasks from the set; loop exits when nothing remains.
-            drain_errors: list[BaseException] = []
-            while ctx.pending_tasks:
-                snapshot = list(ctx.pending_tasks)
-                results = await asyncio.gather(*snapshot, return_exceptions=True)
-                ctx.pending_tasks -= set(snapshot)
-                drain_errors.extend(r for r in results if isinstance(r, BaseException))
+            # Errors raised during a tick are carried forward so a failure in
+            # the middle of a run still decides its outcome.
+            drain_errors = tick_errors + await drain_pending_tasks(ctx.pending_tasks)
 
             clock_error = clock.error
             if clock_error is not None or drain_errors:

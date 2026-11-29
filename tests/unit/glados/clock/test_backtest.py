@@ -321,83 +321,6 @@ class TestBacktestClockTicks:
             assert tick.timeframe == "5m"
 
 
-class TestBacktestClockBackpressure:
-    """Tests for backpressure mechanism."""
-
-    @pytest.mark.asyncio
-    async def test_continues_without_ack_when_disabled(
-        self,
-        sample_start_time: datetime,
-    ) -> None:
-        """Should continue emitting ticks without waiting for ack when backpressure disabled."""
-        clock = BacktestClock(
-            start_time=sample_start_time,
-            end_time=sample_start_time + timedelta(minutes=5),
-            timeframe="1m",
-        )
-        clock.disable_backpressure()
-
-        ticks: list[ClockTick] = []
-        clock.on_tick(ticks.append)
-
-        await clock.start("test-run")
-        await clock.wait()
-
-        # Should complete all ticks without manual acknowledgment
-        assert len(ticks) == 6
-
-    @pytest.mark.asyncio
-    async def test_waits_for_ack_when_enabled(
-        self,
-        sample_start_time: datetime,
-    ) -> None:
-        """Should wait for acknowledgment before next tick when backpressure enabled."""
-        clock = BacktestClock(
-            start_time=sample_start_time,
-            end_time=sample_start_time + timedelta(minutes=5),
-            timeframe="1m",
-        )
-        clock.enable_backpressure()
-
-        ticks: list[ClockTick] = []
-
-        def on_tick(tick: ClockTick) -> None:
-            ticks.append(tick)
-            # Acknowledge each tick
-            clock.acknowledge()
-
-        clock.on_tick(on_tick)
-
-        await clock.start("test-run")
-        await clock.wait()
-
-        # Should complete all ticks with acknowledgment
-        assert len(ticks) == 6
-
-    @pytest.mark.asyncio
-    async def test_can_toggle_backpressure(
-        self,
-        sample_start_time: datetime,
-    ) -> None:
-        """Should be able to enable/disable backpressure."""
-        clock = BacktestClock(
-            start_time=sample_start_time,
-            end_time=sample_start_time + timedelta(minutes=2),
-            timeframe="1m",
-        )
-
-        # Initially disabled
-        assert clock._use_backpressure is False
-
-        # Enable
-        clock.enable_backpressure()
-        assert clock._use_backpressure is True
-
-        # Disable
-        clock.disable_backpressure()
-        assert clock._use_backpressure is False
-
-
 class TestBacktestClockProgress:
     """Tests for progress tracking."""
 
@@ -443,13 +366,10 @@ class TestBacktestClockProgress:
             end_time=sample_start_time + timedelta(minutes=10),
             timeframe="1m",
         )
-        clock.enable_backpressure()
-
         progress_values: list[float] = []
 
         def on_tick(tick: ClockTick) -> None:
             progress_values.append(clock.progress)
-            clock.acknowledge()
 
         clock.on_tick(on_tick)
 

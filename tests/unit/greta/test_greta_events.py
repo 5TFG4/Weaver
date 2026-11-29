@@ -248,7 +248,13 @@ class TestGretaServiceEventSubscription:
         assert len(window_ready) == 1
 
         bars = window_ready[0].payload["bars"]
-        assert len(bars) == 2
+        # D3 (F-3): the bar starting at as_of is still forming on that tick, so it is no
+        # longer part of the window.  as_of=ts2 used to return {ts1, ts2}; ts is a bar's
+        # open, so ts2's high/low/volume were unknowable when they were being handed over.
+        assert len(bars) == 1
+        assert bars[0]["timestamp"] == ts1.isoformat().replace("+00:00", "Z") or bars[0][
+            "timestamp"
+        ].startswith(ts1.strftime("%Y-%m-%dT%H:%M:%S"))
 
     # -------------------------------------------------------------------------
     # Test 6: Subscription ID stored for cleanup

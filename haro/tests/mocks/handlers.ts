@@ -50,17 +50,16 @@ export const mockRuns: Run[] = [
 
 export const mockBacktestResult: BacktestResult = {
   run_id: "run-1",
+  source_label: "declared source: coinbase (unverified)",
   start_time: "2026-02-01T10:00:00Z",
   end_time: "2026-02-01T10:05:00Z",
   timeframe: "1h",
   symbols: ["BTC/USD"],
   final_equity: "10500.00",
-  simulation_duration_ms: 1234,
   total_bars_processed: 100,
   stats: {
     total_return: 5000.0,
     total_return_pct: 5.0,
-    annualized_return: 8.5,
     sharpe_ratio: 1.23,
     sortino_ratio: 1.5,
     max_drawdown: -2000.0,
@@ -73,7 +72,6 @@ export const mockBacktestResult: BacktestResult = {
     avg_loss: -1000.0,
     profit_factor: 3.75,
     total_bars: 100,
-    bars_in_position: 40,
     total_commission: 5.0,
     total_slippage: 1.0,
   },

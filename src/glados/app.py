@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import logging
 import os
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from typing import Any
 
@@ -28,6 +28,73 @@ from src.glados.routes.sse import router as sse_router
 from src.glados.routes.strategies import router as strategies_router
 
 logger = logging.getLogger(__name__)
+
+
+async def handle_live_fetch_window(
+    envelope: Envelope,
+    *,
+    event_log: Any,
+    get_market_data_service: Callable[[], Any],
+    run_manager: Any,
+) -> None:
+    """Answer a ``live.FetchWindow`` with a ``data.WindowReady``.
+
+    Module-level so the consumer chain can be exercised without a database; the
+    lifespan subscribes this exact function, so the wiring under test is the wiring in
+    production.
+
+    ``get_market_data_service`` is a getter, not a value, because the service is
+    replaced on ``app.state`` after startup when credentials arrive — reading it late
+    keeps this handler honest about which source it actually asked.
+
+    A source that cannot answer raises.  It must not come back as an empty window:
+    that is the same lie F-9 removed from the candles route, and here the exception is
+    left to propagate rather than being turned into a second error channel.
+    """
+    payload = envelope.payload
+    symbol = payload.get("symbol")
+    if not symbol:
+        return
+
+    lookback = int(payload.get("lookback", 10))
+    timeframe = payload.get("timeframe")
+
+    if timeframe is None and envelope.run_id is not None:
+        run = await run_manager.get(envelope.run_id)
+        if run is not None:
+            timeframe = run.config.get("timeframe", "1m")
+    if timeframe is None:
+        timeframe = "1m"
+
+    candles = await get_market_data_service().get_candles(
+        symbol=symbol,
+        timeframe=timeframe,
+        limit=lookback,
+    )
+
+    window_ready = Envelope(
+        type="data.WindowReady",
+        producer="glados.market_data",
+        run_id=envelope.run_id,
+        corr_id=envelope.corr_id,
+        causation_id=envelope.id,
+        payload={
+            "symbol": symbol,
+            "bars": [
+                {
+                    "timestamp": candle.timestamp.isoformat(),
+                    "open": str(candle.open),
+                    "high": str(candle.high),
+                    "low": str(candle.low),
+                    "close": str(candle.close),
+                    "volume": str(candle.volume),
+                }
+                for candle in candles
+            ],
+            "lookback": lookback,
+        },
+    )
+    await event_log.append(window_ready)
 
 
 @asynccontextmanager
@@ -209,50 +276,12 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
     # Wire live.FetchWindow to market data service and emit data.WindowReady
     async def on_live_fetch_window(envelope: Envelope) -> None:
-        payload = envelope.payload
-        symbol = payload.get("symbol")
-        if not symbol:
-            return
-
-        lookback = int(payload.get("lookback", 10))
-        timeframe = payload.get("timeframe")
-
-        if timeframe is None and envelope.run_id is not None:
-            run = await run_manager.get(envelope.run_id)
-            if run is not None:
-                timeframe = run.config.get("timeframe", "1m")
-        if timeframe is None:
-            timeframe = "1m"
-
-        candles = await app.state.market_data_service.get_candles(
-            symbol=symbol,
-            timeframe=timeframe,
-            limit=lookback,
+        await handle_live_fetch_window(
+            envelope,
+            event_log=event_log,
+            get_market_data_service=lambda: app.state.market_data_service,
+            run_manager=run_manager,
         )
-
-        window_ready = Envelope(
-            type="data.WindowReady",
-            producer="glados.market_data",
-            run_id=envelope.run_id,
-            corr_id=envelope.corr_id,
-            causation_id=envelope.id,
-            payload={
-                "symbol": symbol,
-                "bars": [
-                    {
-                        "timestamp": candle.timestamp.isoformat(),
-                        "open": str(candle.open),
-                        "high": str(candle.high),
-                        "low": str(candle.low),
-                        "close": str(candle.close),
-                        "volume": str(candle.volume),
-                    }
-                    for candle in candles
-                ],
-                "lookback": lookback,
-            },
-        )
-        await event_log.append(window_ready)
 
     live_fetch_window_subscription_id = await event_log.subscribe_filtered(
         event_types=["live.FetchWindow"],

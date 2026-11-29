@@ -6,6 +6,7 @@ REST endpoints for market data queries.
 
 from __future__ import annotations
 
+import logging
 from datetime import UTC, datetime, timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
@@ -14,7 +15,10 @@ from src.glados.dependencies import get_market_data_service, get_veda_service
 from src.glados.schemas import CandleListResponse, CandleResponse
 from src.glados.services.market_data_service import Candle, MockMarketDataService
 from src.veda import VedaService
+from src.veda.exceptions import SourceUnavailable
 from src.veda.models import Bar
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/v1/candles", tags=["candles"])
 
@@ -128,13 +132,25 @@ async def get_candles(
             start=start,
             end=end,
         )
-        bars = await veda_service.get_bars(
-            symbol=symbol,
-            timeframe=timeframe,
-            start=resolved_start,
-            end=resolved_end,
-            limit=limit,
-        )
+        try:
+            bars = await veda_service.get_bars(
+                symbol=symbol,
+                timeframe=timeframe,
+                start=resolved_start,
+                end=resolved_end,
+                limit=limit,
+            )
+        except SourceUnavailable as exc:
+            # F-9: the source could not answer, and that is not "no candles".  Before
+            # this the adapter handed back an empty list and the route served
+            # ``200 OK`` with ``items: []``, so no consumer could tell a dead data
+            # path from a symbol that simply did not trade.  The mock fallback is
+            # deliberately NOT used as a cover for a failed real source.
+            logger.warning("candles %s %s: source unavailable: %s", symbol, timeframe, exc)
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail=f"Candle source unavailable for {symbol}: {exc}",
+            ) from exc
         return CandleListResponse(
             symbol=symbol,
             timeframe=timeframe,

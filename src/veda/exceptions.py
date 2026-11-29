@@ -23,6 +23,16 @@ class ExchangeConnectionError(VedaError):
     pass
 
 
+class SourceUnavailable(VedaError):
+    """A historical-data source could not answer, which is not the same as "no data".
+
+    A blocked, throttled, or malformed response must surface as a failure: returning
+    an empty list here is how F-9 made crypto history look legitimately empty.
+    """
+
+    pass
+
+
 class RateLimitError(VedaError):
     """Exchange rate limit exceeded."""
 

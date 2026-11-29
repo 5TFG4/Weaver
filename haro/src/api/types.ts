@@ -73,7 +73,6 @@ export interface BacktestStats {
   // Returns
   total_return: number;
   total_return_pct: number;
-  annualized_return: number;
 
   // Risk metrics
   sharpe_ratio: number | null;
@@ -94,7 +93,6 @@ export interface BacktestStats {
 
   // Time in market
   total_bars: number;
-  bars_in_position: number;
 
   // Costs
   total_commission: number;
@@ -108,11 +106,16 @@ export interface BacktestResult {
   timeframe: string;
   symbols: string[];
   final_equity: string;
-  simulation_duration_ms: number;
   total_bars_processed: number;
   stats: BacktestStats;
   equity_curve: Array<{ timestamp: string; equity: number }>;
   fills: Array<Record<string, unknown>>;
+  /**
+   * Provenance banner, rendered by the backend's `source_banner` — the only place
+   * that string is built. Always `declared source: <source> (unverified)`: there is
+   * no verified branch, so nothing here may rewrite it or drop the `(unverified)`.
+   */
+  source_label: string;
 }
 
 // =============================================================================

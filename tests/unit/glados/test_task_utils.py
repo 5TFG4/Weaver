@@ -1,4 +1,4 @@
-"""Tests for spawn_tracked_task with task_set tracking (M11-1)."""
+"""Tests for spawn_tracked_task with task_set tracking (M11-1, F-24)."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ import logging
 
 import pytest
 
-from src.glados.task_utils import spawn_tracked_task
+from src.glados.task_utils import drain_pending_tasks, spawn_tracked_task
 
 logger = logging.getLogger(__name__)
 
@@ -41,8 +41,13 @@ class TestSpawnTrackedTaskSet:
         # done callback fires synchronously after await
         assert task not in task_set
 
-    async def test_task_removed_from_set_on_error(self) -> None:
-        """Failed task is also removed from task_set."""
+    async def test_failed_task_stays_in_set_for_the_drain(self) -> None:
+        """F-24: a failed task stays in task_set until a drain collects its error.
+
+        This test asserted the opposite before D5 — that a failed task was discarded
+        like a successful one — which is exactly how a fast failure escaped the drain
+        and a backtest finished COMPLETED with a crashed order handler.
+        """
         task_set: set[asyncio.Task[None]] = set()
 
         async def fail() -> None:
@@ -52,7 +57,21 @@ class TestSpawnTrackedTaskSet:
         # Wait for task to complete and done callbacks to fire
         with contextlib.suppress(ValueError):
             await task
-        assert task not in task_set
+        assert task in task_set
+
+    async def test_failed_task_is_reaped_by_the_next_drain(self) -> None:
+        """Staying in the set is not the same as leaking: the drain removes it."""
+        task_set: set[asyncio.Task[None]] = set()
+
+        async def fail() -> None:
+            raise ValueError("boom")
+
+        spawn_tracked_task(fail(), logger=logger, context="test", task_set=task_set)
+
+        errors = await drain_pending_tasks(task_set)
+
+        assert [str(error) for error in errors] == ["boom"]
+        assert task_set == set()
 
     async def test_task_removed_from_set_on_cancel(self) -> None:
         """Cancelled task is removed from task_set."""

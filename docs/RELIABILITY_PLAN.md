@@ -1,0 +1,330 @@
+# Weaver Reliability Plan (2026-11-28)
+
+> Authoritative for the work order (D0…D5, then P2) and the gates below; it **supersedes the
+> M15→M16→M17 ordering** in `MILESTONE_PLAN.md`, which stays authoritative for history/counts.
+> Budget 330 lines — the value `wc -l` reports at this commit, restated whenever it changes rather
+> than quietly exceeded (chain 150→190→200→203→217→236→254→276→299 as defects and stage records were verified;
+> each increase was paid by deleting stale narrative, never by dropping a `file:line`). Adding a line
+> still means deleting one. No sibling document.
+## 0. Locked Decisions
+
+| # | Decision | Given | Enforced by |
+| --- | --- | --- | --- |
+| D-1 | **No funded live trading. Ever.** Alpaca **paper** only. | Owner, 2026-11-28 | §P2 gate **G-PAPER** (five layers; intent is not a control) |
+| D-2 | Bursts, not velocity (gaps of 267 / 239 / 229 days). Every stage = one sitting, local, no secrets. | `git log` | Gates below |
+| D-3 | No Alpaca key at plan time. Everything before P2 is credential-free. | Owner | D4 uses a keyless public source |
+| D-4 | Do not quote any Sharpe/return produced before **G-DET**, **G-WINDOW**, **G-COST** and **F-26**'s fill-timing assertion pass — a limit/stop strategy's Sharpe rests on the current bar's `low`/`high`, which G-COST alone does not cover. | F-3/F-4 | — |
+| D-9 | Credential layout, two files outside the repo on host-backed storage (`…/anchor/.weaver/`): **`credentials.dev.json`** — both sections on the paper endpoint, so the live-shaped path runs with money structurally unreachable — and **`credentials.prod.json`** — where the owner keeps the real paper and real live pairs, also as his own record. The app never picks a file by name: it reads only the file `WEAVER_CREDENTIALS` names, and with no such variable it runs credless. A live section additionally needs `WEAVER_ALLOW_LIVE=1` in the process environment, and the egress denylist to `api.alpaca.markets` stays in force regardless. **Corollary the owner agreed to the same day: the `live` section of the deployment file stays empty until a real deployment target exists** - D-1 removes any present need for a live key, and Alpaca credentials do not cross environments, so encrypting a secret that is deliberately not there protects nothing. Archiving a live key is the owner's password manager (outside this mount), not this repo's credential files. Owner accepts the residual risk of a long-lived plaintext secret on a mount the agent can read, on his stated threat model that an actor able to edit this file already owns the account. | Owner, 2026-11-29 |
+| D-7b | Substitutions named so far, so the next session does not re-litigate who signed what: **D3 stage gate, D4 proposal, D4 diff, D1b proposal, D5 proposal** — all `openai-codex/gpt-6-astra` by owner ruling, after `claude-relay/claude-opus-5-5` failed four calls with no verdict. Each is per-gate; the designated reviewer must be retried and its sign-off re-requested when its route returns. **Route fact, recorded because it changes what the substitutions were worth:** when the route returned on 2026-11-29 (D5 diff), the designated reviewer stated it holds **no record** of the D3 stage checkpoint or the D4 requests — those four failures delivered nothing, so those gates were genuinely carried by the substitute under an owner ruling, not by a reviewer who declined. | Owner, 2026-11-29 |
+| D-10 | Real money is out of scope — D-1 stands, including "Ever" — and G-LIVE licenses nothing while it stands. The
+    owner asked that a funded future be considered rather than left unasked, so §3 names the two things worth naming;
+    the rest is that day's decision. | Owner, 2026-11-29 |
+| D-7 | Gate substitution: when the designated reviewer (`claude-relay/claude-opus-5-5`) cannot answer, the owner may name a substitute for that gate only; a reviewer that did not answer is never approval. Substitutes' *additions* need proof, their deletions and factual corrections are taken. | Owner, 2026-11-28, after two failed opus calls | §5 review log |
+| D-6 | **No gate may claim a backtest produced orders or fills by pointing at `COMPLETED`** — it must assert the expected count itself. Expires when D5 closes F-24. | External review, 2026-11-28 | F-24; every gate in §2–§3 |
+| D-5 | No change lands without: 方案 → 计划 → external review of both → change → review of the diff; checkpoint review at stage boundaries. **A reviewer that does not answer is not approval.** | Owner, 2026-11-28 | `Reviewed-by: <reviewer> <verdict> <path>` in each commit message; stage verdicts in §5. Gate route is `claude-relay/claude-opus-5-5`, substituted by `openai-codex/gpt-6-astra` while that route is down — and additions from the substitute are treated as new requirements needing their own proof, because its bias is over-engineering |
+
+## 1. Verified Defect Index
+
+Line-by-line on 2026-11-28 @ `fb68da8`. Corrected 2026-11-28 after external review by
+`claude-opus-5-5`: **F-3 was overstated and is re-scoped; F-18/F-19 are new.**
+
+| ID | Defect | Evidence | Fix |
+| --- | --- | --- | --- |
+| F-1 | Strategy orders always fail, silently: producer omits `run_id`/`client_order_id`, consumer indexes them, exception swallowed | `marvin/strategy_runner.py:214-221`, `glados/services/domain_router.py:86-96`, `veda/veda_service.py:416-417`, `events/log.py:395-409`; admitted in `tests/e2e/test_paper_flow.py:7-8` | P2 |
+| F-2 | No bar-ingestion path: `save_bars` has no non-test caller; e2e inserts raw SQL | `walle/repositories/bar_repository.py:65`, `tests/e2e/conftest.py` | D4 |
+| F-3 | **Timestamp semantics are shifted one bar.** `ClockTick.ts` is the bar *open*; the window filter `<=` hands the strategy the still-forming bar's full OHLC**V**; positions and the equity curve are marked with that bar's `close`, i.e. a price that only exists one bar later → drawdown/Sharpe are marked ahead. **Market-order fills are NOT front-running** (orders queue at T, fill at the next `advance_to` on bar T+1's `open`, which is exactly when bar T's close becomes knowable — the standard convention). So a strategy using `high/low/volume` is contaminated and the risk metrics are optimistic, but fill prices are honest | `glados/clock/base.py:29`, `greta/greta_service.py:282,392-397,230-239`, `glados/clock/realtime.py:68-80`, `greta/models.py:33` | **D3 ✓ `9b9080c`** (bar-open convention; other fill modes = F-26) |
+| F-4 | Costs/cash unenforced: `GretaService` built without `fill_config`/`initial_cash` → slippage and commission are structurally 0; `_cash` unvalidated (infinite overspend); matching ignores `volume`; a missing bar silently reuses the previous one | `run_manager.py:502-506`, `greta/greta_service.py:492-496,225-231` | D4b |
+| F-5 | Backtests not reproducible: tick work is spawned detached (`spawn_tracked_task`), the tick handler awaits two calls and drains nothing, the drain loop sits **after** `clock.wait()`. `enable_backpressure()` exists but `acknowledge()` has no caller outside its own 3 tests → enabling it deadlocks | `run_manager.py:538-548,550-556`, `greta/greta_service.py:249-254,322-327`, `marvin/strategy_runner.py:108-113`, `clock/backtest.py:97-108,131-148` | D2 |
+| F-6 | Strategy market data is unseeded `random`, including for **paper/live** runs; credential-free order/candle endpoints return hard-coded fakes; `/healthz` is a constant | `glados/app.py:57,227-231,257-260`, `services/market_data_service.py:48`, `services/order_service.py:64,87`, `routes/health.py:16-24` | **D5 (banner) + P2 precondition** |
+| F-7 | A test locks the fake-data fallback in as a contract | `tests/unit/glados/routes/test_candles.py:141-146` | D5 |
+| F-8 | `live` vs `paper` unrepresentable and the documented switch is decorative: `RunMode.PAPER/LIVE` have zero branches (`domain_router.py:77` routes both to `live.*`); the trading client is chosen solely by `paper=`; the config `base_url` is read by nothing in `src/`; **live-only credentials select a live adapter** | `alpaca_adapter.py:157-161,375`, `config.py:90-95`, `app.py:114` | G-PAPER |
+| F-9 | Crypto has no historical-data path: `_crypto_data_client` built, never used; `get_bars` uses the stock client for every symbol → `BTC/USD` returns an **empty list, not an error** | `alpaca_adapter.py:168` vs `:462-483` | D5 |
+| F-10 | Crash recovery promised, not wired: outbox not in the caller's transaction; `consumer_offsets` table exists with zero consumers; no order-level recovery exists | `events/log.py:339-353`, `events/offsets.py`, `run_manager.py:628-674` | deferred (§4) |
+| F-11 | Restart loses history: `get()` reads an in-memory dict, `recover()` reloads only `running`/`pending` → completed runs 404 | `run_manager.py:316,652`, `routes/runs.py:87-91` | D5 |
+| F-12 | Reconciliation bugs: only `activity_types="FILL"` (no `PARTIAL_FILL`); `done_for_day` → `FILLED`; **every** exception → `REJECTED` with `exchange_order_id=None` (a timeout orphans a real position); `Decimal` → `float` on the order path | `alpaca_adapter.py:389,593,278-285,232-263` | P2 |
+| F-13 | No order state machine in `src/`, while `TEST_COVERAGE.md` §5.1 claims invalid transitions are covered | grep `VALID_TRANSITIONS`/`can_transition` = 0 | P2 |
+| F-14 | CI does not cover `main`: 4 of 5 workflows trigger on `pull_request` only; `scripts/ci/**` is in no path filter. Measured on 2026-11-28: without `DB_URL` the suite gives **11 failed / 949 passed / 61 skipped / 93 errors**, with it **3 failed / 1105 passed / 6 skipped** — the missing-DB failure mode is errors, not just silent skips. (`--ignore=tests/ci` in the CI script is **inert**: `pyproject.toml:33` already excludes the `ci` marker, so removing it is a no-op.) `parametrize` appears 0 times | `.github/workflows/*.yml`, `scratch/d0-baseline-20261128/baseline.md`, `tests/conftest.py:196-201` | D1 |
+| F-15 | Never-computed fields persisted and displayed: `annualized_return`, `bars_in_position`, `simulation_duration_ms`; `FillSimulation.bar_index` unset by its caller | `greta/models.py:112,136,166`, `run_manager.py:182,201` | D5 |
+| F-16 | Reported `total_bars` is a **tick count** (appended per tick at `:551`), so data gaps cannot surface in any summary | `greta/greta_service.py:562,383,551` | D4 |
+| F-17 | Run creation rejects any symbol outside five hard-coded values → a real universe fails validation, not data | `marvin/strategies/sma_strategy.py:34`, `sample_strategy.py:30-36` | D4 |
+| F-18 | **The documented local entry point does not exist.** `README.md:117,124,127` tells you to run `scripts/ci/compose-smoke-local.sh` with three option examples; that file is not in the repo (the real one is `compose-smoke.sh`) | `ls scripts/ci/`, `README.md:112-131` | D0 |
+| F-19 | **A second, unbounded look-ahead channel**: the `FetchWindow` emitted from `on_data` is sent without a tick, so it carries no `as_of`, and the no-`as_of` branch returns the **whole bar cache sorted**, future bars included | `marvin/strategy_runner.py:155-161`, `greta/greta_service.py:285-286` | **D3 ✓ `9b9080c`** (as_of stamped at the source; the raise is a backstop F-24 can swallow) |
+| F-20 | Placeholder values in `docker/example.env` are non-empty (`ALPACA_LIVE_API_KEY=your_api_key`) and `has_live_credentials` is just a non-empty test → copying the template reads as "live configured" | `docker/example.env:33-35`, `config.py:124-128` | G-PAPER |
+| F-21 | **A unit test reaches the broker** — D5 fixed this **for that one test only**: the shared unit fixture still makes the real call (F-31), so do not read F-21 as closed repo-wide: `tests/unit/glados/services/test_event_pipeline.py::TestLiveFetchWindowClosedLoop` makes a real HTTP call through `alpaca/common/rest.py:201`, and the run logs `VedaService connect failed (mode=paper)` — this is one of the three D0 failures (the other two are F-22), and it is F-20 made visible | `baseline.md`, `glados/app.py:129` | D5 |
+| F-24 | **Fast-failing detached work is invisible, and a test leans on it.** `task_utils.py:30-38` discards a task from `ctx.pending_tasks` in its done-callback and only logs the exception, so anything finishing before a drain can never reach `drain_errors` (`run_manager.py:564`, helper `task_utils.py:46-66`) — seen live: `AttributeError` swallowed, run still COMPLETED. `tests/fixtures/strategies.py:156` sends `side="buy"` as a plain `str` while `strategy_runner.py:216` reads `.value` (`StrategyAction` is a plain frozen dataclass, `base_strategy.py:38`, nothing coerces it), so every order from that fixture raises and vanishes, while `test_backtest_flow.py::test_backtest_processes_strategy_actions` asserts only status + 3 events — never an order or fill — and CI runs it (`backend-ci.yml:82`) | `task_utils.py:30-38`, `strategies.py:156`, `strategy_runner.py:216` | D5 |
+| F-25 | **`equity_curve` loses precision into the DB**: in-memory is `Decimal` (`greta_service.py:543`) but persistence writes `float(point[1])` (`run_manager.py:205-208`), so the stored curve the UI reads is not the curve the ledger computed | `run_manager.py:205-208` | **D3 ✓ `9b9080c`** (storage exact, wire still float; pre-D3 rows stay float-rounded) |
+| F-27 | **Compose Smoke can never pass on a GitHub runner as configured**: `docker/docker-compose.yml:9,32` bind-mounts host `/etc/timezone` and `runc` fails to mount it (`OCI runtime create failed … error mounting "/etc/timezone"`), so the lane dies before the app starts. This **falsifies D1's attribution**, which blamed this nested-container host alone | PR #20 run 46204874321 | D1b |
+| F-30 | **A health endpoint that cannot fail**: `healthz()` returns `HealthResponse(status="ok", version="0.1.0")` — no DB, no dependency, no path to 503 — while `test_health.py` already expects "DB down → 503". The compose healthcheck and `compose-smoke.sh` therefore certify an app that never checked anything. My earlier wording here ("healthz is DB-only, keep it so") described an intention as a fact; corrected at review | `glados/routes/health.py:23` | D5 |
+| F-31 | **The shared unit `client` fixture still constructs a real broker client**: `tests/unit/glados/conftest.py:37` boots the app lifespan, so route tests reach `paper-api.alpaca.markets` and the log shows `APIError: unauthorized`. Harmless with no credentials, but a unit test that depends on the network can pass or fail for reasons this repo does not control. Found while fixing F-21, which is fixed only for the one test that now carries a guard | `tests/unit/glados/conftest.py:37` | P2 (egress work) |
+| F-32 | **A source failure on the live path is indistinguishable from "no data" for its consumer**: when `live.FetchWindow` cannot be served, the consumer only learns that no `WindowReady` arrived — F-9's shape one rung further out. v3 kept live paths out of D5's scope deliberately, so this is numbered here rather than left in delivery prose | delivery record, D5 round | P2 |
+| F-33 | **A cold start with the database down exits instead of serving 503**: `/healthz` reports 503 honestly once the process is up, but startup dies in `recover()` before anything can answer, so an orchestrator sees a crash loop rather than a degraded service | `run_manager.py:675` | **D5b** |
+| F-29 | **A version spec that does nothing**: `docker/e2e/Dockerfile:17` passes `playwright>=1.40.0 pytest-playwright>=0.5.0` unquoted, so the shell treats `>=` as a redirect — nothing is pinned (a measured build pulled 1.65.2) and the build writes junk files named `=1.40.0` and `=0.5.0`. Found while fixing F-28; deliberately not fixed there, because D1b was approved as two changes | e2e build log `d4-ingest/e2e-build_d1b_20261129.log` | D5 |
+| F-28 | **E2E image build fails**: the bundled Playwright node needs `libatomic.so.1` since 1.65 ([official
+note](https://github.com/microsoft/playwright/blob/main/docs/src/intro-python.md)); it is missing from
+`python:3.13-slim-bookworm`, so `playwright install chromium --with-deps` dies **during the image
+build** — no e2e test has ever run in CI, and none could | PR #20 run 46204874343 | D1b |
+| F-26 | **Only the market-order-at-`open` fill is time-honest; the rest of the fill model reads the bar that is still forming.** `fill_at="close"` fills at the current bar's `close` and `"vwap"` at `(high+low+close)/3`, and `_limit_can_fill`/`_stop_triggered` decide from the current bar's `low`/`high` — prices that exist only after the tick that queued the order, so a limit/stop backtest is front-running its own trigger. F-3's "fill prices are honest" and D3's open-marking are narrowed to **market orders at the default `fill_at=open`** | `greta/fill_simulator.py:102-113`, `:115-125`, `:127-137` | D4b |
+| F-23 | **Backtest ids are `uuid4`**: with no `client_order_id` from the strategy (none of `src/marvin` sets one), Greta falls back to `f"backtest-{uuid4()}"` (`:345`) and `order_id = str(uuid4())` (`:399`, which is only the pending-order key and `orders.Placed` id — the id inside `fills` comes from `:345`, since `fill_simulator.py:63` assigns `order_id=intent.client_order_id`), so two correct runs have no comparable ids; P2 must fix **both** sites, not stop at `:345`. D2's G-DET compares them by relabeling instead | `greta_service.py:345,399`, `greta/models.py:48-57` | P2 |
+| F-22 | **Two tests fail on the resolved dependency set; which side is at fault is undiagnosed.** Observed: with `fastapi==0.165.0` (allowed by `requirements.txt:6`'s `>=0.109.0`) the tests' `[getattr(r,"path",None) for r in app.routes]` sees 8 `fastapi.routing._IncludedRouter` entries with no `.path`, so only the 4 docs routes are visible; reproduced outside pytest, and the routers *are* registered (`app.py:393-400`, `health.py:13`). **Not established**: whether the app regressed, the test introspection was always fragile, or both | `baseline.md`, `tests/unit/glados/test_app.py:63` | D5 item 4 |
+
+**Keep, do not rewrite**: immutable `Envelope`; per-run lifecycle/cleanup ordering
+(`run_manager.py:227-266`); AST strategy loader; `NUMERIC(18,8)` + `Decimal` ledger; 8 linear alembic
+revisions; `get_by_client_order_id` exists (`veda/persistence.py:135`) — use it;
+`tests/unit/greta/test_fill_simulator.py` as the assertion template. **Constraint, not a
+defect**: `/healthz` is the compose healthcheck (`docker-compose.e2e.yml:52-58,73-93`) and is probed
+by `compose-smoke.sh:58,66` — probing the broker there bricks both pipelines without a key.
+
+## 2. Week 1 — each day stands on its own
+
+**D0 · Baseline, then fix the door — ✅ done 2026-11-28, G-BASE met** (record:
+`scratch/d0-baseline-20261128/baseline.md`, numbers in §5). Never run before: **3 failed / 1105 passed
+/ 6 skipped** with a real DB, 89.39% coverage; frontend 202/202. README:112-139 named a nonexistent
+script and advertised `--keep-up` / `--no-build` that no code parses; corrected against
+`compose-smoke.sh:15-51,58-75`, then run for real under D1 (§5: fails on this host, for a host
+reason).
+
+**D1b · Make the smoke/e2e lanes reachable** (F-27, F-28 — fallout measured by G-CI, not predicted).
+Drop the `/etc/timezone` bind-mount; add `libatomic1` to the e2e image. **Gate G-LANES**: both lanes
+reach the application. Outcome may stay red; it must be red **about the app**, not about setup.
+**MET 2026-11-29** (runs `46215288623`, `46215288586`): Compose Smoke **success**; E2E **success** with
+`collected 33 items … 33 passed` — the first e2e tests ever executed in this repo's CI. Backend CI stays
+**failure** at `3 failed / 1207 passed / 6 skipped`, which is F-21/F-22 and belongs to D5 item 4.
+
+**D1 · Restore the pipeline — code side done 2026-11-28; run half deliberately open.**
+`push: branches: [main]` on `backend-ci.yml` / `frontend-ci.yml`; `scripts/ci/**` in all four path
+filters, plus `docker/backend/requirements*.txt` in backend's — a dependency-set change must run the
+job that consumes it (added only after review caught its absence). `compose-smoke.yml` and `e2e.yml`
+keep `workflow_dispatch` + `pull_request`, so no `main`-side smoke/e2e check exists — the scope choice
+the reviewer weighed. Backend CI installs from `requirements.lock.txt`, whose path is
+hashed into the cache key while the `==` pins decide versions (`restore-keys: pip-` warm-restores
+older caches — a speed concern only, since pip re-installs the pins). `Dockerfile` and
+`requirements*.txt` are untouched: a test-environment snapshot, not deployment parity. F-22 is
+untouched here and **owned by D5 item 4**.
+**Gate G-CI**: **configured, statically checked** — 9 throwaway assertions (output in §5), no
+permanent test file — a statement about text I wrote: it shows the trigger is configured, not that it
+fires. Run half **not met**: a real
+`main` push (not authorized) plus two named triggered runs in §5.
+
+**D2 · Determinism — DONE (`fa9aca8`, `3332b8c`).** Drain moved into the tick handler via one helper
+used by all three loops; errors from tasks **still pending at a drain** are carried forward, while
+anything failing faster than the drain sees it stays invisible (F-24, owned by D5) — narrowing, not
+closing. The 30 s callback timeout stayed on measured grounds (~4.9 → ~6.3 ms/tick on Postgres).
+Backpressure and its residue are gone (`backtest.py` fields, `stop()`, three methods, two
+`_tick_loop` branches) with its three tests, and `test_progress_increases_during_run` — which used
+backpressure only to sample progress — had to be rewritten: deleting a mechanism can reach tests that
+are not about it.
+**G-DET (standing, not a one-off)**: 3 runs, no jitter → identical on **both** legs — all ten
+`SimulatedFill` fields in declaration order, the two uuid ids through **one shared** first-appearance
+relabel map (until F-23 lands), the full `equity_curve`, **and a non-zero fill count**; plus the 0–4 ms
+jitter control must stay 3/3 identical (it was the deciding gate: 13/16/14 red → green). **What it
+proves is self-consistency — same config, same result — not correctness**; three runs agreeing says
+nothing about whether the numbers are right. Reference tripwire for catching drift: the relabeled
+projection at `fa9aca8` hashes to `sha256` **prefix** `1dc752ea98493ed6` (first 16 hex chars of the SHA-256 of the canonical JSON — compare against a prefix, not a full digest; 4 fills + 48 equity points, 6 runs → 1 projection), and the projection itself is stored beside it at `scratch/d0-baseline-20261128/d2/projection_fa9aca8.json` so a later stage can diff what changed, not just learn that something did. **D3 moved it on purpose**: the same 6 runs post-D3 hash to `f1d084bff80ca580` (projections at `scratch/d0-baseline-20261128/d3-gdet/projection_d3_{before,after}.json`; before == `1dc752ea98493ed6`, so the harness invocation is identical), same G-DET verdict GREEN on both legs, same 4 fills and 48 equity points, and every fill one bar later at `42110.000000000` because the window no longer hands the strategy its own forming bar. Reproducing it needs the harness at `scratch/d0-baseline-20261128/d2/`, which is **not in
+the repo** — promoting those 530 lines into maintained code was considered and rejected as the larger
+cost, so if a later session cannot find them, this line is a memory, not a gate — and a stage that cannot run it records **gate not executed**, never a pass or an exemption. **D4 left it where D3 put it**: the 6 post-D4 runs hash to the same `f1d084bff80ca580`, byte-identical to D3's after-projection, artifact at `scratch/d0-baseline-20261128/d4-gdet/projection_d4.json` (the stored projection's own bytes are what hash to that prefix).
+**Duty**: any stage touching `greta/`, `run_manager` or `clock/` runs G-DET + the jitter control + this
+hash, and must list every difference and attribute it to that stage's intended change.
+**D3 · Time semantics, redesigned not flipped — DONE (result below).** `<=`→`<` **alone is wrong**:
+fills already land on bar T+1's open (F-3), so shifting the window left just trades one bias for
+another. One convention had to be chosen and the chain made to agree; F-19 closed with it — no `as_of`
+must never mean "unfiltered cache". Warm-up shortfall is **separate and pre-existing** (one extra
+tick, not `slow_period`).
+**Gate G-WINDOW**: three assertions, each red on `main` before the change — every bar a strategy sees
+at tick T is finalized as of T; the no-`as_of` path cannot return future bars; and **the equity point at
+T uses only prices already known at T**, because marking on the forming bar is the same timestamp error
+as the window filter and the window half can pass without it.
+
+**D4 · Ingestion — DONE (result in the record below).** Unique `(symbol, timeframe, timestamp)`
+(`walle/models.py:101`) plus `ON CONFLICT DO NOTHING` (`bar_repository.py:97-98`) settled it as
+**immutable bars**: a revised candle never overwrites and no `source`/`ingested_at` column was added.
+The label is therefore **always** `declared source: <x> (unverified)`, with no verified branch —
+backtest bars and paper fills come from **different venues** for the same symbol, and without that
+wording a result reads as "this is what it earns on Alpaca". The symbol table and timeframe whitelist
+live here and **generate** the strategy `config_schema` enum (F-17); unknown timeframe raises (no silent
+1m fallback, `market_data_service.py:75-82`); three pre-insert asserts (tz-aware; aligned to `tf`, since
+greta fetches by exact key at `:229` and a misaligned bar silently reuses the previous one; `ts <= now -
+tf`); the report's five counters are what make F-16 visible. **Gate G-INGEST**: ≥1 year of a real symbol
+ingested with gaps reported; offline fixtures for wrong granularity, misaligned timestamp, unconfirmed
+bar.
+
+**D4b · Costs and cash (~half day, this is what makes numbers mean anything).** Inject
+`fill_config` + `initial_cash` from `run.config` into `GretaService` (`run_manager.py:502-506`
+currently passes neither, so slippage and commission are structurally 0 — see `greta/models.py:25-30`
+for the defaults); reject a buy that exceeds cash (`greta_service.py:492-496` only adds and
+subtracts today).
+Injected `initial_cash` also invalidates
+`test_run_manager_backtest.py::test_equity_curve_uses_timestamp_key_and_exact_decimal_string`, whose
+expected value currently comes from `GretaService.__init__`'s default (flagged at D3 review): take it
+from the run's config in the same change.
+**Gate G-COST**: a 5-bar hand-written backtest with `commission_bps=10` asserting
+`total_commission > 0` and the exact fill price; a buy-everything case cannot drive `_cash` negative;
+plus **one limit/stop timing assertion covering F-26**.
+
+**D5b · Boot degraded, not dead** (F-33, named at D5's close on the designated reviewer's request). With
+the database unreachable at process start, the app must come up and answer `/healthz` with 503 instead of
+exiting in `recover()` — an orchestrator restarts a crash loop and a health endpoint that never got to
+answer proves nothing about the app. **Gate G-BOOT**: stop the database before launching, then assert the
+process serves 503 and logs why; start it again and assert 200. Measured both halves, no softening of the
+check.
+
+**D5 · Stop lying (~1 day, five items).** healthz implements the DB check it claims (F-30), staying new `/status` with
+`paper | mock | not_configured` (`tests/unit/glados/routes/test_health.py`, 4 tests, become
+"DB down → 503"). Remove `annualized_return`, `bars_in_position`, `simulation_duration_ms` from
+schema + UI (`greta/models.py:112,136`, `schemas.py:140,161`, `haro/src/api/types.ts:76,97,111`,
+`BacktestStatsCard.tsx:49`); **set** `bar_index` from its caller; fix F-9 so crypto stops returning an
+empty list posing as normal.
+**Item 4 — F-22**: two route tests can never pass on the resolved dependency set, and **the cause is
+undiagnosed**: if the app regressed these tests are telling the truth. Diagnose which side is wrong
+before believing either direction, then fix that layer — diagnosis and fix together (D1 tried to split them and the split orphaned the defect).
+**Gate G-TRUE**: nothing on screen silently fabricates, and no test passes by being unable to fail; degraded
+state is visible.
+**Deferred deliberately**: the `WEAVER_ALLOW_MOCKS` teardown — `conftest.py:57` defaults
+`veda_service = None`, so 9 candle + 23 order tests assert on mock output (≤50 with the mock adapter);
+a P2-era, domain-by-domain job.
+
+## 3. P2 — Orders That Actually Leave (needs the key)
+
+**Precondition P2-0 (blocks everything else in P2): paper runs must stop eating `random` candles**
+(F-6: `app.py:227-231`). Without it, "run paper for a full session" measures a strategy trading a
+random walk, and G-PAPER-SOAK is meaningless.
+
+F-1, F-12, F-13. **"Persist-then-submit" is dropped as a design**: with a non-atomic outbox (F-10),
+no relay, no offsets consumer and no order-level recovery, it converts "unclaimed position at the
+exchange" into "unclaimed PENDING row in the DB". What removes the bug instead:
+
+- `client_order_id` = deterministic **uuid5** (`String(36)`, `walle/models.py:124-125`, cannot hold a
+  composed id); idempotency from the **DB** via the existing `get_by_client_order_id`
+  (`veda/persistence.py:135`), not the in-memory `order_manager.get_order` (`:159`) that is empty
+  after every restart; adoption at startup by scanning open orders (`:331-333`, no key filter);
+- timeout → `UNKNOWN`, never `REJECTED`, then re-query by key: Alpaca treats the key as idempotency
+  and rejects duplicates, so a blind resend is wrong ([tool docs](https://glama.ai/mcp/servers/alpacahq/alpaca-mcp-server/tools/place_crypto_order));
+  plus `PARTIAL_FILL`, a status map, `Decimal` end to end, flatten (`:552`).
+
+**G-PAPER — D-1 made mechanical.** (a) delete the live path: the
+`mode = "paper" if has_paper_credentials else "live"` fallback (`app.py:114`), the live credential
+fields (`config.py:82,111,124-128`) and `docker/example.env:33-35` (F-20: the placeholders already
+read as configured); (b) config fails closed on any non-empty `ALPACA_LIVE_*`; (c) **main control**:
+`AlpacaAdapter.__init__` raises unless `paper is True` — the only place a real client is built
+(`:157-161`); asserting the config `base_url` proves nothing (F-8); (d) egress as a **denylist** of
+`api.alpaca.markets` — an allowlist of `paper-api.*` would cut off data on `data.alpaca.markets`
+(`:81,:85`); (e) `is_paper` on `/status` and in the Haro header. Plus: a **server-side** proof the
+account really is paper (paper accounts are said to start with `PA` — **unverified; check Alpaca
+docs**, since (a)–(c) prove only what we *requested*), and a **reverse test**: a live key in a paper
+field must refuse start.
+
+**Gates runnable without a key**: a fault-injecting fake adapter → timeout yields `UNKNOWN` with a
+claimable local row (today `:278-285` yields `REJECTED`); official activity fixtures → `PARTIAL_FILL`
+parses and `done_for_day` ≠ `FILLED`.
+**G-PAPER-SOAK (needs the key, not fakeable)**: one full paper session + a deliberate restart + a
+network-cut drill, ending with an empty local↔exchange diff.
+
+**G-LIVE (D-10) — real money.** D-1 stands: no funded live trading, ever. Only the owner can reverse it, as a recorded
+§0 decision, and nothing here licenses it meanwhile. If he ever does, two things are worth naming now and nothing else
+is: the deployment lives somewhere this agent cannot reach (measured 2026-11-29 — this session runs on the owner's WSL
+host as the owner, all of D readable, so no folder on this machine is a boundary), and going live is an explicit human
+act, never a config line or an automated restart. Neither reduces the risk of losing money; that risk belongs to the
+strategy and no plumbing removes it. Everything else is a decision for that day, made by the owner. The six-condition
+gate this block first carried was cut on the owner's ruling that stacking guards onto a forbidden stage is
+over-defence; the review that shape earned asked for more conditions, and the owner overrode the length, not the three
+corrections it made (D-1 leads, the list is necessary-not-sufficient, stage names must be real ones).
+
+## 4. Deliberately Cut / Deferred
+
+M15-4…15-10, 15-12…15-17; M16-6…16-9; M17-8, 17-10…17-12; `PORTAINER_UI_RESEARCH.md`; `docs/archive`
+(1.5 MB) unmaintained; `TEST_COVERAGE.md:220-231` deleted not corrected; `PostgresOffsetStore` deleted
+unless a relay lands with it; the backpressure mechanism (D2). F-10 waits **until P2 has working order
+flow** — repairing replay for a path that never worked optimizes a fiction. Keep
+`test_paper_flow.py:7-8`'s honest comment as an `xfail` pointing at F-1 rather than delete the repo's
+only truthful record of it.
+
+## 5. Measured Baseline and Honest Boundaries
+
+**Process record**: `565d571` wrote G-LIVE without the review D-5 requires — doc text is not exempt. Its follow-up
+`885fb0d` then **deleted 209 lines of this plan (§1-§3)** by anchoring a text slice on a string that also appears in
+§0; restored from `565d571` and re-applied by full-file rewrite, then checked for §0-§5. **Rule for whoever edits
+this file next: slice it only on anchors verified unique, or rewrite the whole file — and check the section list
+afterwards.**
+
+
+**D0, measured 2026-11-28** (uv CPython 3.13.11; throwaway `postgres:16` on `127.0.0.1:15599`, no
+volume, dev compose untouched): lint 0 · migrations 0 · `backend-test.sh` **3 failed / 1105 passed /
+6 skipped, 89.39%** (gate 80) · without `DB_URL` **11 failed / 949 passed / 61 skipped / 93 errors** ·
+frontend **202/202** + eslint clean. Skips need a real key; failures are F-21/F-22 — README's milestone
+log and `MILESTONE_PLAN.md` claim an **"all green" that is false**.
+
+**D4, measured 2026-11-28, re-measured 2026-11-29 post-fix** (`src/veda/ingest/`): symbol table injected
+**after** `literal_eval`; subsets never widen, `"enum": []` refused, broken imports still discover.
+Ruling 2026-11-29: a canonical refusal stays **visible** (`list_rejected()` + `logger.error`), not the
+scan's skip. BTC/USD 1h 2025-11-20→2026-11-28 twice: run 1 `{requested 8948, inserted 8948, existing 0,
+pre_existing_unknown 0, missing_intervals 5}`, run 2 `{inserted 0, existing 8948, pre_existing_unknown
+8948, missing_intervals 5}` — G-INGEST met. `SELECT DISTINCT timeframe` = `1h` alone (8948 rows, min
+2025-11-20, max 2026-11-28); SQL's `generate_series` grid over 8953 slots names the same 5:
+`2026-05-08T02→06Z`, contiguous. Gap: old and new forms agree only because every stored row is on-grid;
+a misaligned row made the row-count form under-report (red-pinned). Live data also surfaced the spill
+and bind-param defects. Suite with DB **3 failed / 1207 passed / 6 skipped**: same 3 (F-21/F-22); delta
+is new tests (+94 over D3, concurrent work incl.); lint + mypy clean; G-DET unchanged. Flips:
+`test_sma_strategy.py:433-450` **plus its unlisted twin `test_sample_strategy.py:191-207`**, both
+asserting SPY/AAPL/MSFT — no source can fill those.
+
+**D3, same day** (`9b9080c`, both reviewers signed the diff): convention chosen — `ts` = bar open,
+window exposes `ts < tick.ts`, marks use `bar.open`, market-fill timing unchanged. Verified: canonical
+suite with DB **3 failed / 1113 passed / 6 skipped** (= D0 baseline + 11 new tests, no new failures);
+`tests/integration` with DB 59 passed / 0 failed; lint + mypy clean; G-DET projection
+`1dc752ea98493ed6` → `f1d084bff80ca580` with both legs green, jitter 3/3, 4 fills, 48 equity points.
+Still open after it: **F-24** (fast failures invisible) and **F-26** (limit/stop and `close`/`vwap`
+fills) are not closed; pre-D3 stored rows are float-rounded and cannot be recovered. Not proven: the
+realtime/paper clock path, which has no test coverage (the runner's `as_of` change reaches it).
+
+**D1, same day**: `compose-smoke.sh` ran once and **failed** — images built, `db` healthy, backend could
+not start: this host's `/etc/timezone` is a **directory** while `docker/docker-compose.yml:9,32` and
+`docker/docker-compose.dev.yml:12,36` bind-mount it as a file (my earlier citation
+`docker-compose.yml:9-10,32-33` had the wrong path and range — corrected, not quietly reused). Blaming the
+host was **wrong** — PR #20 hit it on a GitHub runner too (F-27), so the lane is unrunnable everywhere as
+written; `trap` cleanup held. The lock (87 pins) installs into an empty venv and reproduces D0 exactly.
+
+**G-CI offline evidence** (`scratch/d0-baseline-20261128/d1-yaml-check.py`, exit 0, all 9 PASS): push→main
+on both fast lanes; `scripts/ci/**` in all four PR filters and both push filters; backend's two events
+cover `requirements*.txt`; smoke/e2e still PR+manual.
+
+**G-REPRO qualifier**: the lock was frozen *from* D0, so "a lock-only venv reproduces D0 exactly" proves
+the freeze **complete**, not CI reproducible — that needs the runner image pinned too, and
+`alpaca-integration.yml:42,46` still installs unpinned `requirements.dev.txt`.
+
+**D2, measured 2026-11-28**: red-first check **failed** (no jitter → old code already 3/3 identical on
+both legs), deciding gate became the 0–4 ms jitter control, **13/16/14 red → 3/3 green**; suite after the
+deletion **3 failed / 1102 passed / 6 skipped** — baseline minus the three deleted tests.
+
+**Still unverified**: `tests/ci`; `TEST_COVERAGE.md`'s three hand-copied numbers; GitHub secrets and
+branch protection; whether `alpaca-integration` ever ran; the ≤50 mock-test estimate; G-PAPER's `PA`
+prefix (memory-based, check Alpaca docs). **G-CI run half MET 2026-11-29** (PR #20, four named runs):
+Backend CI **failure** (`3 failed, 1113 passed, 6 skipped` — the same F-21/F-22 three, so CI reports
+reality instead of staying silent), Frontend **success**, Compose Smoke **failure** before the app starts
+(F-27), E2E **failure** during image build (F-28). CI green was never the gate; CI *observable* was.
+
+**D5, measured 2026-11-29** (red-first on all five items; each red was a real assertion, recorded first).
+**F-30**: `/healthz` probes `SELECT 1` under a 2 s bound and 503s with the reason — measured live both
+halves: DB up `HTTP 200 {"status":"ok",…,"detail":null}`; after `docker stop` `HTTP 503
+{"status":"unavailable",…,"detail":"InterfaceError: … connection is closed [SQL: SELECT 1]"}`. Measured
+and **not fixed**: a cold start with the DB down never reaches healthz — the lifespan dies in
+`run_manager.py:675` (`recover()`), so the 503 speaks only for a process that started. `/status` is
+`paper | mock | not_configured` plus D4's `source_banner()` verbatim (measured `not_configured` /
+`declared source: unknown (unverified)`) and nothing else. The three never-computed metrics are gone from
+schema, API, `types.ts` and the card (grep 0) and from `greta/models.py`; `bar_index` is now a required
+keyword its caller passes, so `greta_service.py:619`'s sort key is not decorative. **F-9**: the adapter
+raises `SourceUnavailable` where it served `response.get(symbol, [])`, mapped to 503 at the route —
+acceptance is HTTP-level on the real route, so an unanswered request is no longer `200 + []`. **F-24**:
+`spawn_tracked_task` leaves a *failed* task in `pending_tasks` until a drain reaps it, which feeds the
+terminal decision already present at `run_manager.py:580-586`; no new error channel, nothing shared with
+candles. The three CI reds became behaviour probes through the ASGI app (healthz and SSE each with their
+own) and an offline closed loop over `handle_live_fetch_window` with a module-scoped `TradingClient`
+guard — **test isolation only, no runtime-egress claim**. Suite with DB **0 failed / 1249 passed /
+6 skipped** (baseline's 3 now green; +39 new tests, each attributed); lint + mypy clean; `haro` 209
+passed (was 205) with eslint clean. G-DET both legs GREEN, jitter 3/3, 4 fills, 48 equity points,
+projection `f1d084bff80ca580` → `ec8e0f69b5b3ddf7`: only `bar_index` moved (0 → 20/28/36/44 = minutes
+after window start), equity byte-identical — intended, not drift. Compose `API healthy (try 2)` +
+`SMOKE OK`. F-29 quoted: built once, `playwright 1.65.2` / `pytest-playwright 0.10.0`, `/app` empty (was
+`=1.40.0`, `=0.5.0`), image deleted. **Not done / not proven**: the `backtest_results.simulation_duration_ms`
+column stays (no migration in scope); live-path source failures on `live.FetchWindow` are logged, not
+surfaced; runtime egress control is absent (the guard is module-local); realtime/paper clock untested.
+**Re-entry checklist**: `git log --oneline origin/main -5` → §0 plus the unmet gates → `bash
+scripts/ci/check-all.sh` (the smoke lane fails per F-27) → start at the first unmet gate.

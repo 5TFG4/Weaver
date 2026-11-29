@@ -11,12 +11,27 @@ TDD tests for:
 from __future__ import annotations
 
 import asyncio
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
 from src.events.log import InMemoryEventLog
 from src.events.protocol import Envelope
+from src.glados.app import handle_live_fetch_window
+from src.veda.exceptions import SourceUnavailable
+
+
+def _appended(event_log: InMemoryEventLog) -> list[Envelope]:
+    """Everything the log accepted, in append order.
+
+    Reads the log's own storage: the closed loop is about what landed in the log, and
+    there is no public reader on the in-memory implementation.
+    """
+    return list(event_log._events)
+
 
 # =============================================================================
 # B.1: PostgresEventLog Direct Subscriber Dispatch (D-1)
@@ -497,36 +512,146 @@ class TestRouteToHandlerClosedLoop:
         assert len(greta.pending_orders) == 1
 
 
+class NoRealBrokerClient(BaseException):
+    """Raised when a test constructs a real Alpaca trading client.
+
+    ``BaseException`` so it cannot be swallowed by the ``except Exception`` handlers it
+    is meant to escape.
+    """
+
+
+@pytest.fixture(autouse=True)
+def no_real_trading_client(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Test isolation: nothing in this module may reach a broker.
+
+    A ``TradingClient`` here means the test is making a real HTTPS call, which is slow,
+    nondeterministic and was the actual cause of this file's ``APIError: unauthorized``
+    failure.  The guard covers *this module's* process only — it says nothing about
+    runtime egress, which is a separate control (the ``api.alpaca.markets`` denylist at
+    the adapter, P2's) and is not claimed as done anywhere here.
+    """
+    from src.veda.adapters import alpaca_adapter
+
+    def refuse(*_args: object, **_kwargs: object) -> None:
+        raise NoRealBrokerClient(
+            "a real TradingClient was constructed inside a unit test; inject a fake adapter instead"
+        )
+
+    monkeypatch.setattr(alpaca_adapter, "TradingClient", refuse)
+
+
+class _FakeMarketData:
+    """A market-data source the test controls completely."""
+
+    def __init__(self, *, candles: list[Any] | None = None, fails: bool = False) -> None:
+        self._candles = candles if candles is not None else [_fake_candle(i) for i in range(3)]
+        self._fails = fails
+        self.calls: list[dict[str, Any]] = []
+
+    async def get_candles(self, *, symbol: str, timeframe: str, limit: int) -> list[Any]:
+        self.calls.append({"symbol": symbol, "timeframe": timeframe, "limit": limit})
+        if self._fails:
+            raise SourceUnavailable(f"{symbol}: source refused (test fault)")
+        return self._candles[:limit]
+
+
+def _fake_candle(index: int) -> Any:
+    class _Candle:
+        timestamp = datetime(2024, 1, 1, tzinfo=UTC) + timedelta(minutes=index)
+        open = Decimal("100")
+        high = Decimal("101")
+        low = Decimal("99")
+        close = Decimal("100.5")
+        volume = Decimal("7")
+
+    return _Candle()
+
+
 class TestLiveFetchWindowClosedLoop:
-    """Closed-loop proof for live.FetchWindow consumer wiring."""
+    """Closed-loop proof for live.FetchWindow consumer wiring, with no network.
 
-    def test_live_fetch_window_emits_data_window_ready(self) -> None:
-        """live.FetchWindow appended to event log should produce data.WindowReady."""
+    The loop is the production one: ``handle_live_fetch_window`` is the function the
+    app's lifespan subscribes, so appending a ``live.FetchWindow`` and reading the log
+    back exercises the real consumer.  Only the market-data source is fake, and it is
+    fake on purpose — the point is the wiring, not Alpaca.  The previous version of
+    this test appended an envelope to a bare ``InMemoryEventLog`` with no consumer
+    attached and asserted the envelope came back, which could not fail.
+    """
+
+    async def test_live_fetch_window_emits_data_window_ready(self) -> None:
+        """A fetch request on the log must come back as a ready window."""
         event_log = InMemoryEventLog()
-        captured: list[Envelope] = []
+        source = _FakeMarketData()
+        await event_log.subscribe_filtered(
+            event_types=["live.FetchWindow"],
+            callback=lambda envelope: handle_live_fetch_window(
+                envelope,
+                event_log=event_log,
+                get_market_data_service=lambda: source,
+                run_manager=MagicMock(),
+            ),
+        )
 
-        async def on_event(envelope: Envelope) -> None:
-            captured.append(envelope)
-
-        async def run_test() -> None:
-            await event_log.subscribe(on_event)
-
-            fetch_event = Envelope(
+        await event_log.append(
+            Envelope(
                 type="live.FetchWindow",
                 producer="test",
                 run_id="run-live-1",
-                payload={
-                    "symbol": "BTC/USD",
-                    "lookback": 3,
-                },
+                payload={"symbol": "BTC/USD", "lookback": 3, "timeframe": "1m"},
             )
-            await event_log.append(fetch_event)
+        )
 
-        asyncio.get_event_loop().run_until_complete(run_test())
+        windows = [
+            envelope for envelope in _appended(event_log) if envelope.type == "data.WindowReady"
+        ]
+        assert windows, "the consumer never produced a data.WindowReady"
+        assert windows[0].payload["symbol"] == "BTC/USD"
+        assert len(windows[0].payload["bars"]) == 3
+        assert windows[0].causation_id is not None
+        assert source.calls == [{"symbol": "BTC/USD", "timeframe": "1m", "limit": 3}]
 
-        # InMemoryEventLog notifies subscribers directly, but
-        # data.WindowReady production requires GretaService wiring
-        # which isn't present in this unit-level test.
-        # Verify at least the fetch event was captured.
-        assert len(captured) >= 1
-        assert captured[0].type == "live.FetchWindow"
+    async def test_a_refusing_source_emits_no_ready_window(self) -> None:
+        """Fault injection: a source that refuses must not produce a ready window.
+
+        This is the live-path twin of F-9 on the candles route, kept deliberately
+        separate — the two chains share no mechanism, and neither one vouches for the
+        other.
+
+        The source raises, and the log's subscriber dispatch swallows it (see
+        ``InMemoryEventLog.append``), so what this proves is the negative that matters:
+        nobody is told a window is ready.  What it deliberately does *not* claim is
+        that the failure reaches a consumer on this path — it does not; it is logged.
+        Making it visible on the live path is not D5's scope and is reported as
+        uncovered.
+        """
+        event_log = InMemoryEventLog()
+        source = _FakeMarketData(fails=True)
+        await event_log.subscribe_filtered(
+            event_types=["live.FetchWindow"],
+            callback=lambda envelope: handle_live_fetch_window(
+                envelope,
+                event_log=event_log,
+                get_market_data_service=lambda: source,
+                run_manager=MagicMock(),
+            ),
+        )
+
+        await event_log.append(
+            Envelope(
+                type="live.FetchWindow",
+                producer="test",
+                run_id="run-live-1",
+                payload={"symbol": "BTC/USD", "lookback": 3, "timeframe": "1m"},
+            )
+        )
+
+        assert source.calls, "precondition: the source was actually asked"
+        types = [envelope.type for envelope in _appended(event_log)]
+        assert "data.WindowReady" not in types, types
+
+    async def test_the_guard_itself_fails_loudly(self) -> None:
+        """The guard is a test, not decoration: constructing the client blows up."""
+        from src.veda.adapters import alpaca_adapter
+
+        with pytest.raises(NoRealBrokerClient):
+            alpaca_adapter.TradingClient("key", "secret", paper=True)

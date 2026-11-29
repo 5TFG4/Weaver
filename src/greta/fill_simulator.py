@@ -30,6 +30,8 @@ class DefaultFillSimulator:
         intent: OrderIntent,
         current_bar: Bar,
         config: FillSimulationConfig,
+        *,
+        bar_index: int,
     ) -> SimulatedFill | None:
         """
         Simulate a fill given current bar.
@@ -38,6 +40,9 @@ class DefaultFillSimulator:
             intent: Order intent from strategy
             current_bar: Current OHLCV bar
             config: Fill simulation configuration
+            bar_index: Index of ``current_bar`` in the simulated sequence.  Required,
+                keyword-only: the caller owns it, and a default would let the caller
+                forget it again (that is how every fill ended up claiming bar 0).
 
         Returns:
             SimulatedFill if order can be filled, None otherwise
@@ -69,7 +74,11 @@ class DefaultFillSimulator:
             commission=commission,
             slippage=abs(slippage_amount * intent.qty),
             timestamp=current_bar.timestamp,
-            bar_index=0,  # Set by caller
+            # D5: this used to be ``0,  # Set by caller`` with no caller ever setting
+            # it, so every fill in every backtest claimed bar 0 and the
+            # ``(timestamp, bar_index)`` sort in greta_service was decorative.  It is
+            # a required argument now, so it cannot be forgotten again.
+            bar_index=bar_index,
         )
 
     def _get_base_price(

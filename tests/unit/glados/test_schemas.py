@@ -39,7 +39,10 @@ class TestHealthResponse:
         response = HealthResponse(status="ok", version="0.1.0")
         data = response.model_dump()
 
-        assert data == {"status": "ok", "version": "0.1.0"}
+        # D5 added ``detail``: a 503 has to carry the reason it stopped claiming the
+        # service is healthy, and on the happy path it is present-and-null rather than
+        # absent, so consumers can read one shape.
+        assert data == {"status": "ok", "version": "0.1.0", "detail": None}
 
 
 class TestRunCreate:

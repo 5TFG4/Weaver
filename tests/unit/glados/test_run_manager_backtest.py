@@ -6,6 +6,7 @@ Unit tests for backtest flow orchestration in RunManager.
 
 import asyncio
 import contextlib
+import inspect
 from datetime import UTC, datetime
 from typing import cast
 from unittest.mock import AsyncMock, MagicMock
@@ -17,6 +18,7 @@ from pydantic import ValidationError
 from src.glados.exceptions import RunNotStartableError
 from src.glados.schemas import RunCreate, RunMode, RunStatus
 from src.glados.services.run_manager import RunContext, RunManager
+from src.greta.greta_service import GretaService
 
 
 class TestRunContext:
@@ -1092,10 +1094,17 @@ class TestResultCapture:
         assert isinstance(record.equity_curve, list)
         assert isinstance(record.fills, list)
 
-    async def test_equity_curve_uses_timestamp_key_and_numeric_value(
+    async def test_equity_curve_uses_timestamp_key_and_exact_decimal_string(
         self, manager_with_deps: RunManager
     ) -> None:
-        """Equity curve entries use 'timestamp' key with float equity."""
+        """Equity curve entries use 'timestamp' and a full-precision Decimal string.
+
+        F-25 deliberately changed the stored form: `float(point[1])` collapsed the
+        curve's digits on the way into JSONB, so the stored curve was not the curve the
+        ledger computed.  Storage now holds the exact decimal as a string; the numeric
+        wire contract belongs to the API boundary and is guarded there
+        (tests/integration/test_equity_curve_precision.py, TestEquityCurveBoundary).
+        """
         run = await manager_with_deps.create(
             RunCreate(
                 strategy_id="test-strategy",
@@ -1114,9 +1123,17 @@ class TestResultCapture:
         point = record.equity_curve[0]
         assert "timestamp" in point, f"Expected 'timestamp' key, got {list(point.keys())}"
         assert "t" not in point, "Should use 'timestamp', not 't'"
-        assert isinstance(point["equity"], int | float), (
-            f"equity should be numeric, got {type(point['equity'])}"
+        assert isinstance(point["equity"], str), (
+            f"stored equity should be an exact decimal string, got {type(point['equity'])}"
         )
+        # Round trip against a value derived, not recorded: this run has no bars and no
+        # fills, so every equity point is exactly the ledger's starting cash.  The default
+        # is read from GretaService's own signature (greta_service.py:60) rather than
+        # typed in, so the test cannot pass by agreeing with whatever the code printed.
+        expected = str(inspect.signature(GretaService.__init__).parameters["initial_cash"].default)
+        assert point["equity"] == expected, f"stored {point['equity']!r} != {expected!r}"
+        # Long-digit preservation is asserted where a repeating value is actually written:
+        # tests/integration/test_equity_curve_precision.py.
 
     async def test_stats_numeric_values_are_float_not_string(
         self, manager_with_deps: RunManager
@@ -1141,7 +1158,6 @@ class TestResultCapture:
         for key in [
             "total_return",
             "total_return_pct",
-            "annualized_return",
             "max_drawdown",
             "max_drawdown_pct",
             "win_rate",
@@ -1159,11 +1175,15 @@ class TestResultCapture:
             "winning_trades",
             "losing_trades",
             "total_bars",
-            "bars_in_position",
         ]:
             assert isinstance(stats[key], int), (
                 f"stats['{key}'] should be int, got {type(stats[key])}"
             )
+        # D5 deleted the two stats nothing computed.  They used to appear in both
+        # lists above, which is how a constant 0 survived review: a type check proves
+        # a field is a number, never that anyone measured it.
+        for deleted in ("annualized_return", "bars_in_position"):
+            assert deleted not in stats, f"{deleted} came back"
 
     async def test_result_persistence_failure_marks_error(
         self, manager_with_deps: RunManager

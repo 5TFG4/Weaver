@@ -88,7 +88,7 @@ class TestDefaultFillSimulator:
         intent = make_order_intent(side=OrderSide.BUY, order_type=OrderType.MARKET)
         bar = make_bar(open_=Decimal("42000.00"))
 
-        fill = simulator.simulate_fill(intent, bar, default_config)
+        fill = simulator.simulate_fill(intent, bar, default_config, bar_index=0)
 
         assert fill is not None
         assert fill.fill_price == Decimal("42000.00")
@@ -101,7 +101,7 @@ class TestDefaultFillSimulator:
         intent = make_order_intent(side=OrderSide.SELL, order_type=OrderType.MARKET)
         bar = make_bar(open_=Decimal("42000.00"))
 
-        fill = simulator.simulate_fill(intent, bar, default_config)
+        fill = simulator.simulate_fill(intent, bar, default_config, bar_index=0)
 
         assert fill is not None
         assert fill.fill_price == Decimal("42000.00")
@@ -113,7 +113,7 @@ class TestDefaultFillSimulator:
         intent = make_order_intent(side=OrderSide.BUY, order_type=OrderType.MARKET)
         bar = make_bar(open_=Decimal("42000.00"))
 
-        fill = simulator.simulate_fill(intent, bar, config)
+        fill = simulator.simulate_fill(intent, bar, config, bar_index=0)
 
         assert fill is not None
         # 5 bps of 42000 = 42000 * 0.0005 = 21
@@ -127,7 +127,7 @@ class TestDefaultFillSimulator:
         intent = make_order_intent(side=OrderSide.SELL, order_type=OrderType.MARKET)
         bar = make_bar(open_=Decimal("42000.00"))
 
-        fill = simulator.simulate_fill(intent, bar, config)
+        fill = simulator.simulate_fill(intent, bar, config, bar_index=0)
 
         assert fill is not None
         # Sell with slippage = price goes DOWN (unfavorable)
@@ -142,7 +142,7 @@ class TestDefaultFillSimulator:
         )
         bar = make_bar(open_=Decimal("42000.00"))
 
-        fill = simulator.simulate_fill(intent, bar, config)
+        fill = simulator.simulate_fill(intent, bar, config, bar_index=0)
 
         assert fill is not None
         # 10 bps of 42000 = 42000 * 0.001 = 42
@@ -161,7 +161,7 @@ class TestDefaultFillSimulator:
         )
         bar = make_bar(open_=Decimal("100.00"))  # Notional = $1
 
-        fill = simulator.simulate_fill(intent, bar, config)
+        fill = simulator.simulate_fill(intent, bar, config, bar_index=0)
 
         assert fill is not None
         # 1 bp of $1 = 0.0001, but min is $1
@@ -182,7 +182,7 @@ class TestDefaultFillSimulator:
         )
         bar = make_bar(low=Decimal("40900.00"))  # Low below limit
 
-        fill = simulator.simulate_fill(intent, bar, default_config)
+        fill = simulator.simulate_fill(intent, bar, default_config, bar_index=0)
 
         assert fill is not None
         assert fill.fill_price == Decimal("41000.00")  # Fills at limit
@@ -198,7 +198,7 @@ class TestDefaultFillSimulator:
         )
         bar = make_bar(low=Decimal("41000.00"))  # Low above limit
 
-        fill = simulator.simulate_fill(intent, bar, default_config)
+        fill = simulator.simulate_fill(intent, bar, default_config, bar_index=0)
 
         assert fill is None  # Cannot fill
 
@@ -213,7 +213,7 @@ class TestDefaultFillSimulator:
         )
         bar = make_bar(high=Decimal("43100.00"))  # High above limit
 
-        fill = simulator.simulate_fill(intent, bar, default_config)
+        fill = simulator.simulate_fill(intent, bar, default_config, bar_index=0)
 
         assert fill is not None
         assert fill.fill_price == Decimal("43000.00")  # Fills at limit
@@ -229,7 +229,7 @@ class TestDefaultFillSimulator:
         )
         bar = make_bar(high=Decimal("43000.00"))  # High below limit
 
-        fill = simulator.simulate_fill(intent, bar, default_config)
+        fill = simulator.simulate_fill(intent, bar, default_config, bar_index=0)
 
         assert fill is None  # Cannot fill
 
@@ -248,7 +248,7 @@ class TestDefaultFillSimulator:
         )
         bar = make_bar(high=Decimal("43100.00"))  # High above stop
 
-        fill = simulator.simulate_fill(intent, bar, default_config)
+        fill = simulator.simulate_fill(intent, bar, default_config, bar_index=0)
 
         assert fill is not None
         assert fill.fill_price == Decimal("43000.00")  # Fills at stop
@@ -264,7 +264,7 @@ class TestDefaultFillSimulator:
         )
         bar = make_bar(high=Decimal("43000.00"))  # High below stop
 
-        fill = simulator.simulate_fill(intent, bar, default_config)
+        fill = simulator.simulate_fill(intent, bar, default_config, bar_index=0)
 
         assert fill is None  # Not triggered
 
@@ -279,7 +279,7 @@ class TestDefaultFillSimulator:
         )
         bar = make_bar(low=Decimal("40900.00"))  # Low below stop
 
-        fill = simulator.simulate_fill(intent, bar, default_config)
+        fill = simulator.simulate_fill(intent, bar, default_config, bar_index=0)
 
         assert fill is not None
         assert fill.fill_price == Decimal("41000.00")  # Fills at stop
@@ -295,7 +295,7 @@ class TestDefaultFillSimulator:
         )
         bar = make_bar(low=Decimal("41000.00"))  # Low above stop
 
-        fill = simulator.simulate_fill(intent, bar, default_config)
+        fill = simulator.simulate_fill(intent, bar, default_config, bar_index=0)
 
         assert fill is None  # Not triggered
 
@@ -309,7 +309,7 @@ class TestDefaultFillSimulator:
         intent = make_order_intent(side=OrderSide.BUY, order_type=OrderType.MARKET)
         bar = make_bar(open_=Decimal("42000.00"), close=Decimal("42100.00"))
 
-        fill = simulator.simulate_fill(intent, bar, config)
+        fill = simulator.simulate_fill(intent, bar, config, bar_index=0)
 
         assert fill is not None
         assert fill.fill_price == Decimal("42100.00")
@@ -326,7 +326,7 @@ class TestDefaultFillSimulator:
         )
         bar = make_bar(symbol="ETH/USD")
 
-        fill = simulator.simulate_fill(intent, bar, default_config)
+        fill = simulator.simulate_fill(intent, bar, default_config, bar_index=0)
 
         assert fill is not None
         assert fill.client_order_id == "my-order-123"

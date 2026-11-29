@@ -10,6 +10,7 @@ import ast
 import importlib.util
 import logging
 from abc import ABC, abstractmethod
+from dataclasses import dataclass
 from pathlib import Path
 from types import ModuleType
 
@@ -18,10 +19,93 @@ from src.marvin.exceptions import (
     CircularDependencyError,
     DependencyError,
     StrategyNotFoundError,
+    SymbolDomainViolation,
 )
 from src.marvin.strategy_meta import StrategyMeta
+from src.veda.ingest.canonical import CANONICAL_SYMBOLS
 
 logger = logging.getLogger(__name__)
+
+
+def apply_symbol_enum(meta_dict: dict, path: Path) -> dict:
+    """Put the canonical symbol list into ``symbols.items.enum`` without importing anything.
+
+    The metadata literal stays literal-only — ``ast.literal_eval`` never imports the
+    module, and that is what keeps a strategy with a broken import discoverable — so
+    the enum has to be injected *after* evaluation (D4-proposal v3, v2-delta row 1).
+
+    Rules, in order:
+
+    * no ``symbols.items`` at all → untouched;
+    * no ``enum`` key → the full :data:`CANONICAL_SYMBOLS` is injected (F-17: one
+      table for every strategy instead of five hard-coded tickers);
+    * a declared subset → **kept exactly as declared, never widened**;
+    * ``"enum": []``, a non-list, or anything outside the table → refused with
+      :class:`~src.marvin.exceptions.SymbolDomainViolation`: it declares symbols this
+      system cannot source, and the refusal is a visible one (see :class:`RejectedStrategy`).
+    """
+    schema = meta_dict.get("config_schema")
+    if not isinstance(schema, dict):
+        return meta_dict
+    properties = schema.get("properties")
+    if not isinstance(properties, dict):
+        return meta_dict
+    symbols = properties.get("symbols")
+    if not isinstance(symbols, dict):
+        return meta_dict
+    items = symbols.get("items")
+    if not isinstance(items, dict):
+        return meta_dict
+
+    if "enum" not in items:
+        widened_items = {**items, "enum": list(CANONICAL_SYMBOLS)}
+        widened_symbols = {**symbols, "items": widened_items}
+        return {
+            **meta_dict,
+            "config_schema": {**schema, "properties": {**properties, "symbols": widened_symbols}},
+        }
+
+    declared = items["enum"]
+    strategy_id = str(meta_dict.get("id", ""))
+    if not isinstance(declared, list):
+        raise SymbolDomainViolation(
+            path,
+            strategy_id,
+            declared,
+            f"symbols.items.enum must be a list, got {declared!r} — declare a non-empty "
+            f"subset of the canonical symbols ({', '.join(CANONICAL_SYMBOLS)}) or omit the key",
+        )
+    if not declared:
+        raise SymbolDomainViolation(
+            path,
+            strategy_id,
+            declared,
+            'symbols.items.enum is [] — an empty subset is a declared subset, not "missing"',
+        )
+    outside = [symbol for symbol in declared if symbol not in CANONICAL_SYMBOLS]
+    if outside:
+        raise SymbolDomainViolation(
+            path,
+            strategy_id,
+            outside,
+            f"symbols.items.enum declares {outside} outside the canonical symbols "
+            f"({', '.join(CANONICAL_SYMBOLS)})",
+        )
+    return meta_dict
+
+
+@dataclass(frozen=True)
+class RejectedStrategy:
+    """A plugin file the loader refused, with the reason its operator has to act on.
+
+    Kept next to the registry rather than in a log line: a strategy that quietly
+    disappears from ``list_available()`` is indistinguishable from one that was never
+    written (F-24's shape), and a refused symbol table is the operator's own mistake.
+    """
+
+    path: Path
+    strategy_id: str
+    reason: str
 
 
 class StrategyLoader(ABC):
@@ -83,6 +167,7 @@ class PluginStrategyLoader(StrategyLoader):
         self._plugin_dir = plugin_dir
         self._registry: dict[str, StrategyMeta] = {}
         self._loaded: dict[str, type[BaseStrategy]] = {}
+        self._rejected: list[RejectedStrategy] = []
         self._scan_plugins()
 
     def _scan_plugins(self) -> None:
@@ -101,6 +186,17 @@ class PluginStrategyLoader(StrategyLoader):
                 if meta and meta.id:
                     self._registry[meta.id] = meta
                     logger.debug(f"Discovered strategy: {meta.id} from {py_file.name}")
+            except SymbolDomainViolation as e:
+                # Deliberately above the generic handler below.  A file that merely
+                # fails to parse is skipped with a warning — that is the loader's
+                # delete-safety contract — but a refused symbol table is a config
+                # error the operator owns, and swallowing it here would present it as
+                # "this strategy does not exist".  Recorded, so list_available()'s
+                # consumers can see what was refused and why, and logged at error.
+                self._rejected.append(
+                    RejectedStrategy(path=e.path, strategy_id=e.strategy_id, reason=e.reason)
+                )
+                logger.error("Rejected strategy %s: %s", e.path, e.reason)
             except Exception as e:
                 # Log warning but don't fail - plugin is skipped
                 logger.warning(f"Failed to scan {py_file}: {e}")
@@ -123,19 +219,29 @@ class PluginStrategyLoader(StrategyLoader):
             if isinstance(node, ast.Assign):
                 for target in node.targets:
                     if isinstance(target, ast.Name) and target.id == "STRATEGY_META":
-                        # Evaluate the dictionary literal
+                        # Evaluate the dictionary literal, then inject the canonical
+                        # symbol enum.  Nothing here imports the strategy module: that
+                        # is what keeps a strategy with a broken import discoverable.
                         try:
                             meta_dict = ast.literal_eval(node.value)
-                            if isinstance(meta_dict, dict):
-                                return StrategyMeta.from_dict(meta_dict, path)
                         except (ValueError, TypeError) as e:
                             logger.warning(f"Invalid STRATEGY_META in {path}: {e}")
                             return None
+                        if isinstance(meta_dict, dict):
+                            return StrategyMeta.from_dict(apply_symbol_enum(meta_dict, path), path)
         return None
 
     def list_available(self) -> list[StrategyMeta]:
         """List all discovered strategies."""
         return list(self._registry.values())
+
+    def list_rejected(self) -> list[RejectedStrategy]:
+        """List the files this scan refused, each with the reason it was refused.
+
+        Read this beside :meth:`list_available`: absence from one without a matching
+        entry here is a bug; absence with an entry here is a policy decision.
+        """
+        return list(self._rejected)
 
     def get_meta(self, strategy_id: str) -> StrategyMeta | None:
         """Get strategy metadata by ID."""
@@ -155,7 +261,12 @@ class PluginStrategyLoader(StrategyLoader):
             StrategyNotFoundError: If strategy not found
             DependencyError: If a dependency is missing
             CircularDependencyError: If circular dependencies detected
+            SymbolDomainViolation: If the strategy was refused during the scan — reported
+                with its reason instead of the "not found" that would hide it
         """
+        for rejected in self._rejected:
+            if rejected.strategy_id == strategy_id:
+                raise SymbolDomainViolation(rejected.path, strategy_id, None, rejected.reason)
         return self._load_with_cycle_detection(strategy_id, loading_stack=[])
 
     def _load_with_cycle_detection(

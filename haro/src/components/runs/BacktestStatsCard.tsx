@@ -10,15 +10,6 @@ export interface BacktestStatsCardProps {
   result: BacktestResult;
 }
 
-function formatDuration(ms: number): string {
-  if (ms < 1000) return `${ms}ms`;
-  const seconds = ms / 1000;
-  if (seconds < 60) return `${seconds.toFixed(1)}s`;
-  const minutes = Math.floor(seconds / 60);
-  const secs = Math.round(seconds % 60);
-  return `${minutes}m ${secs}s`;
-}
-
 function formatPercent(value: unknown): string {
   if (typeof value !== "number") return "—";
   return `${value.toFixed(2)}%`;
@@ -46,12 +37,16 @@ export function BacktestStatsCard({ result }: BacktestStatsCardProps) {
       label: "Bars Processed",
       value: result.total_bars_processed.toLocaleString(),
     },
-    { label: "Duration", value: formatDuration(result.simulation_duration_ms) },
   ];
 
   return (
     <div data-testid="backtest-stats">
       <h3 className="text-lg font-semibold text-white mb-3">Statistics</h3>
+      {/* The provenance banner is printed, never assembled: the backend sends the whole
+          string and it always says the source is unverified (veda/ingest source_banner). */}
+      <p className="text-amber-400 text-xs mb-3" data-testid="source-label">
+        {result.source_label}
+      </p>
       <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
         {items.map((item) => (
           <div

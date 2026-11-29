@@ -209,6 +209,9 @@ class BacktestResultRecord(Base):
     timeframe: Mapped[str] = mapped_column(String(10), nullable=False)
     symbols: Mapped[dict[str, Any]] = mapped_column(nullable=False)  # list[str] as JSONB
     final_equity: Mapped[str] = mapped_column(String(50), nullable=False)  # Decimal as string
+    # Column kept because no migration ships here. Nothing in the app computes or writes it
+    # any more (D5 removed it from every read path): rows keep the schema default of 0, and
+    # the API no longer reports it. Read 0 as "not measured", never as "the run took no time".
     simulation_duration_ms: Mapped[int] = mapped_column(nullable=False, default=0)
     total_bars_processed: Mapped[int] = mapped_column(nullable=False, default=0)
     stats: Mapped[dict[str, Any]] = mapped_column(nullable=False)  # BacktestStats as dict

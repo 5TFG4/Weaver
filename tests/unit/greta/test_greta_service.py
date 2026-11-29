@@ -411,6 +411,44 @@ class TestGretaServiceAdvanceTo:
 
         assert len(service_with_bars.equity_curve) == 1
 
+    async def test_fill_carries_the_bar_index_it_actually_filled_on(
+        self, service_with_bars: GretaService
+    ) -> None:
+        """``bar_index`` is assigned by its caller, not left at a placeholder 0.
+
+        One tick passes with nothing pending, the order is placed, and it fills on the
+        *next* tick — so an honest index is 1.  ``DefaultFillSimulator`` used to
+        hardcode ``bar_index=0,  # Set by caller`` and no caller ever set it, which
+        made every fill in every backtest claim bar 0 and turned the
+        ``(timestamp, bar_index)`` sort in ``greta_service`` into a no-op.
+        """
+        await service_with_bars.advance_to(datetime(2024, 1, 1, 9, 30, tzinfo=UTC))
+
+        intent = make_order_intent(order_type=OrderType.MARKET)
+        await service_with_bars.place_order(intent)
+
+        await service_with_bars.advance_to(datetime(2024, 1, 1, 9, 31, tzinfo=UTC))
+
+        assert len(service_with_bars.fills) == 1
+        assert service_with_bars.fills[0].bar_index == 1
+
+    async def test_two_fills_on_different_bars_get_different_indices(
+        self, service_with_bars: GretaService
+    ) -> None:
+        """Two fills on two bars must be distinguishable by index, not both 0."""
+        first = make_order_intent(order_type=OrderType.MARKET)
+        await service_with_bars.place_order(first)
+        await service_with_bars.advance_to(datetime(2024, 1, 1, 9, 31, tzinfo=UTC))
+
+        second = make_order_intent(order_type=OrderType.MARKET)
+        await service_with_bars.place_order(second)
+        await service_with_bars.advance_to(datetime(2024, 1, 1, 9, 32, tzinfo=UTC))
+
+        indices = [fill.bar_index for fill in service_with_bars.fills]
+
+        assert len(indices) == 2, indices
+        assert len(set(indices)) == 2, indices
+
     async def test_limit_order_fills_when_price_reached(
         self, service_with_bars: GretaService
     ) -> None:
@@ -536,9 +574,13 @@ class TestGretaServicePositionTracking:
         await service_with_bars.advance_to(datetime(2024, 1, 1, 9, 32, tzinfo=UTC))
 
         pos = service_with_bars.positions["BTC/USD"]
-        # Entry ~42100 (9:31 open), marked to 9:32 bar close
-        # Expected profit: ~200-250 depending on slippage config
-        assert Decimal("150") < pos.unrealized_pnl <= Decimal("300")
+        # D3 (F-3): the mark is the 9:32 bar's **open** (42200), not its close (42350) — the
+        # close is a number that only exists one bar later, and marking with it inflated P&L
+        # by the bar's own range.  Derived from the PositionTracking fixture's bars, not from
+        # output: fill = 9:31 open 42100 (no slippage or commission configured here), mark =
+        # 9:32 open 42200, qty 1.0 → 42200 - 42100 = 100.  The old range (150, 300] encoded
+        # the close-marked value 42350 - 42100 = 250.
+        assert pos.unrealized_pnl == Decimal("100.0"), pos.unrealized_pnl
 
 
 class TestGretaServiceGetResult:
@@ -841,7 +883,13 @@ class TestGretaServiceTaskSetWiring:
         )
 
         envelope = MagicMock()
-        envelope.payload = {"symbol": "BTC/USD", "lookback": 5}
+        # as_of is a required input on FetchWindow (F-19); this test is about task-set
+        # wiring, so it supplies the input rather than asserting on the window.
+        envelope.payload = {
+            "symbol": "BTC/USD",
+            "lookback": 5,
+            "as_of": datetime(2024, 1, 1, 9, 31, tzinfo=UTC).isoformat(),
+        }
         envelope.corr_id = None
         envelope.id = "evt-1"
         envelope.run_id = "run-ts"

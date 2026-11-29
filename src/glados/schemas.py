@@ -8,9 +8,12 @@ from __future__ import annotations
 
 from datetime import datetime
 from enum import StrEnum
-from typing import Any
+from typing import TYPE_CHECKING, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_serializer, model_validator
+
+if TYPE_CHECKING:
+    from src.walle.models import BacktestResultRecord
 
 # =============================================================================
 # Enums
@@ -41,10 +44,28 @@ class RunStatus(StrEnum):
 
 
 class HealthResponse(BaseModel):
-    """Health check response."""
+    """Health check response.
+
+    ``detail`` is the reason a failing probe failed.  It is ``None`` on success, and
+    required-in-spirit on failure: a 503 with no reason is a second lie (F-30).
+    """
 
     status: str
     version: str
+    detail: str | None = None
+
+
+class StatusResponse(BaseModel):
+    """Runtime status response — the whole surface is these two fields.
+
+    ``mode`` is ``paper`` only when a broker adapter is actually connected;
+    ``mock`` says the prices and orders on screen are simulated; ``not_configured``
+    says there is no broker configuration at all.  ``source_label`` is D4's banner,
+    rendered by ``src.veda.ingest.source_banner`` — never assembled here.
+    """
+
+    mode: Literal["paper", "mock", "not_configured"]
+    source_label: str
 
 
 # =============================================================================
@@ -137,7 +158,6 @@ class BacktestStatsSchema(BaseModel):
     # Returns
     total_return: float = 0.0
     total_return_pct: float = 0.0
-    annualized_return: float = 0.0
 
     # Risk metrics
     sharpe_ratio: float | None = None
@@ -158,11 +178,35 @@ class BacktestStatsSchema(BaseModel):
 
     # Time in market
     total_bars: int = 0
-    bars_in_position: int = 0
 
     # Costs
     total_commission: float = 0.0
     total_slippage: float = 0.0
+
+
+class EquityCurvePoint(BaseModel):
+    """One equity-curve point on its way out of the API.
+
+    Storage holds the exact number: ``RunManager._persist_result`` writes ``str(Decimal)``
+    and ``ResultRepository.get_by_run_id`` parses it back to ``Decimal`` (F-25).  This
+    boundary **rounds to float on purpose** — a chart axis, not a ledger — so the exact
+    value stays in the row and the wire type stays what the client already declares
+    (``haro/src/api/types.ts:114`` says ``equity: number``).  Losing digits *here* is the
+    convention; losing them in storage was the defect.
+    """
+
+    timestamp: datetime
+    equity: float
+
+    @field_serializer("timestamp")
+    def _as_stored_iso(self, value: datetime) -> str:
+        """Emit exactly the ISO string storage holds.
+
+        Pydantic's default renders UTC as ``...Z`` while the stored curve carries
+        ``...+00:00``; keeping the stored form means this change does not also move an
+        unrelated field on the wire.
+        """
+        return value.isoformat()
 
 
 class BacktestResultResponse(BaseModel):
@@ -176,11 +220,32 @@ class BacktestResultResponse(BaseModel):
     timeframe: str
     symbols: list[str]
     final_equity: str
-    simulation_duration_ms: int
     total_bars_processed: int
     stats: BacktestStatsSchema
-    equity_curve: list[dict[str, Any]]
+    equity_curve: list[EquityCurvePoint]
     fills: list[dict[str, Any]]
+    # Required, with no default, and not on ``BacktestResultRecord``: the table carries no source
+    # column and D4 adds none, so the route must supply this from the run config.
+    # ``src.veda.ingest.source_banner`` is the only renderer of the string — no branch here, and no
+    # re-assembly of it in Haro either.
+    source_label: str = Field(
+        ...,
+        description="Always 'declared source: <source> (unverified)'; there is no verified branch.",
+    )
+
+    @classmethod
+    def from_record(
+        cls, record: BacktestResultRecord, *, source_label: str
+    ) -> BacktestResultResponse:
+        """Read the stored columns and add the one field the table cannot carry.
+
+        The caller renders ``source_label``; ``src.veda.ingest.source_banner`` renders it there
+        and nowhere else.
+        """
+        stored = {
+            name: getattr(record, name) for name in cls.model_fields if name != "source_label"
+        }
+        return cls(source_label=source_label, **stored)
 
 
 # =============================================================================

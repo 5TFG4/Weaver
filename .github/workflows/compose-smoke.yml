@@ -10,6 +10,7 @@ on:
       - "weaver.py"
       - "pyproject.toml"
       - "alembic.ini"
+      - "scripts/ci/**"
       - ".github/workflows/compose-smoke.yml"
 
 permissions:

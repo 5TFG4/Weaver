@@ -51,11 +51,6 @@ class BacktestClock(BaseClock):
         self._end_time = end_time
         self._simulated_time = start_time
 
-        # Backpressure support
-        self._ack_event: asyncio.Event = asyncio.Event()
-        self._ack_event.set()  # Start ready
-        self._use_backpressure = False
-
         # Fatal error from tick loop (M11-2)
         self._error: Exception | None = None
 
@@ -77,7 +72,6 @@ class BacktestClock(BaseClock):
 
     async def stop(self) -> None:
         """Stop the backtest."""
-        self._ack_event.set()  # Release any waiting
         await super().stop()
 
     @property
@@ -93,19 +87,6 @@ class BacktestClock(BaseClock):
     def current_time(self) -> datetime:
         """Return the current simulated time."""
         return self._simulated_time
-
-    def enable_backpressure(self) -> None:
-        """Enable backpressure mode (wait for ack before next tick)."""
-        self._use_backpressure = True
-
-    def disable_backpressure(self) -> None:
-        """Disable backpressure mode."""
-        self._use_backpressure = False
-        self._ack_event.set()
-
-    def acknowledge(self) -> None:
-        """Acknowledge processing of the current tick (releases backpressure)."""
-        self._ack_event.set()
 
     async def _emit_tick(self, tick: ClockTick) -> None:
         """Emit tick to callbacks, letting exceptions propagate (fail-fast).
@@ -128,10 +109,6 @@ class BacktestClock(BaseClock):
         try:
             while self._running and self._simulated_time <= self._end_time:
                 try:
-                    # Wait for acknowledgment if backpressure is enabled
-                    if self._use_backpressure:
-                        self._ack_event.clear()
-
                     # Emit tick
                     self._bar_index += 1
                     tick = ClockTick(
@@ -142,10 +119,6 @@ class BacktestClock(BaseClock):
                         is_backtest=True,
                     )
                     await self._emit_tick(tick)
-
-                    # Wait for acknowledgment if backpressure is enabled
-                    if self._use_backpressure:
-                        await self._ack_event.wait()
 
                     # Advance simulated time
                     self._simulated_time += delta
