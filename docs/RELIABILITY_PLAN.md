@@ -2,7 +2,7 @@
 
 > Authoritative for the work order (D0…D5, then P2) and the gates below; it **supersedes the
 > M15→M16→M17 ordering** in `MILESTONE_PLAN.md`, which stays authoritative for history/counts.
-> Budget 275 lines — the value `wc -l` reports at this commit, restated whenever it changes rather
+> Budget 276 lines — the value `wc -l` reports at this commit, restated whenever it changes rather
 > than quietly exceeded (chain 150→190→200→203→217→236→254 as defects and stage records were verified;
 > each increase was paid by deleting stale narrative, never by dropping a `file:line`). Adding a line
 > still means deleting one. No sibling document.
@@ -50,6 +50,7 @@ Line-by-line on 2026-11-28 @ `fb68da8`. Corrected 2026-11-28 after external revi
 | F-24 | **Fast-failing detached work is invisible, and a test leans on it.** `task_utils.py:30-38` discards a task from `ctx.pending_tasks` in its done-callback and only logs the exception, so anything finishing before a drain can never reach `drain_errors` (`run_manager.py:564`, helper `task_utils.py:46-66`) — seen live: `AttributeError` swallowed, run still COMPLETED. `tests/fixtures/strategies.py:156` sends `side="buy"` as a plain `str` while `strategy_runner.py:216` reads `.value` (`StrategyAction` is a plain frozen dataclass, `base_strategy.py:38`, nothing coerces it), so every order from that fixture raises and vanishes, while `test_backtest_flow.py::test_backtest_processes_strategy_actions` asserts only status + 3 events — never an order or fill — and CI runs it (`backend-ci.yml:82`) | `task_utils.py:30-38`, `strategies.py:156`, `strategy_runner.py:216` | D5 |
 | F-25 | **`equity_curve` loses precision into the DB**: in-memory is `Decimal` (`greta_service.py:543`) but persistence writes `float(point[1])` (`run_manager.py:205-208`), so the stored curve the UI reads is not the curve the ledger computed | `run_manager.py:205-208` | **D3 ✓ `9b9080c`** (storage exact, wire still float; pre-D3 rows stay float-rounded) |
 | F-27 | **Compose Smoke can never pass on a GitHub runner as configured**: `docker/docker-compose.yml:9,32` bind-mounts host `/etc/timezone` and `runc` fails to mount it (`OCI runtime create failed … error mounting "/etc/timezone"`), so the lane dies before the app starts. This **falsifies D1's attribution**, which blamed this nested-container host alone | PR #20 run 46204874321 | D1b |
+| F-30 | **A health endpoint that cannot fail**: `healthz()` returns `HealthResponse(status="ok", version="0.1.0")` — no DB, no dependency, no path to 503 — while `test_health.py` already expects "DB down → 503". The compose healthcheck and `compose-smoke.sh` therefore certify an app that never checked anything. My earlier wording here ("healthz is DB-only, keep it so") described an intention as a fact; corrected at review | `glados/routes/health.py:23` | D5 |
 | F-29 | **A version spec that does nothing**: `docker/e2e/Dockerfile:17` passes `playwright>=1.40.0 pytest-playwright>=0.5.0` unquoted, so the shell treats `>=` as a redirect — nothing is pinned (a measured build pulled 1.65.2) and the build writes junk files named `=1.40.0` and `=0.5.0`. Found while fixing F-28; deliberately not fixed there, because D1b was approved as two changes | e2e build log `d4-ingest/e2e-build_d1b_20261129.log` | D5 |
 | F-28 | **E2E image build fails**: the bundled Playwright node needs `libatomic.so.1` since 1.65 ([official
 note](https://github.com/microsoft/playwright/blob/main/docs/src/intro-python.md)); it is missing from
@@ -152,7 +153,7 @@ from the run's config in the same change.
 `total_commission > 0` and the exact fill price; a buy-everything case cannot drive `_cash` negative;
 plus **one limit/stop timing assertion covering F-26**.
 
-**D5 · Stop lying (~1 day, four items).** healthz → DB-only; new `/status` with
+**D5 · Stop lying (~1 day, five items).** healthz implements the DB check it claims (F-30), staying new `/status` with
 `paper | mock | not_configured` (`tests/unit/glados/routes/test_health.py`, 4 tests, become
 "DB down → 503"). Remove `annualized_return`, `bars_in_position`, `simulation_duration_ms` from
 schema + UI (`greta/models.py:112,136`, `schemas.py:140,161`, `haro/src/api/types.ts:76,97,111`,
