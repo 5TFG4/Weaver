@@ -2,7 +2,7 @@
 
 > Authoritative for the work order (D0…D5, then P2) and the gates below; it **supersedes the
 > M15→M16→M17 ordering** in `MILESTONE_PLAN.md`, which stays authoritative for history/counts.
-> Budget 272 lines — the value `wc -l` reports at this commit, restated whenever it changes rather
+> Budget 275 lines — the value `wc -l` reports at this commit, restated whenever it changes rather
 > than quietly exceeded (chain 150→190→200→203→217→236→254 as defects and stage records were verified;
 > each increase was paid by deleting stale narrative, never by dropping a `file:line`). Adding a line
 > still means deleting one. No sibling document.
@@ -78,6 +78,9 @@ reason).
 **D1b · Make the smoke/e2e lanes reachable** (F-27, F-28 — fallout measured by G-CI, not predicted).
 Drop the `/etc/timezone` bind-mount; add `libatomic1` to the e2e image. **Gate G-LANES**: both lanes
 reach the application. Outcome may stay red; it must be red **about the app**, not about setup.
+**MET 2026-11-29** (runs `46215288623`, `46215288586`): Compose Smoke **success**; E2E **success** with
+`collected 33 items … 33 passed` — the first e2e tests ever executed in this repo's CI. Backend CI stays
+**failure** at `3 failed / 1207 passed / 6 skipped`, which is F-21/F-22 and belongs to D5 item 4.
 
 **D1 · Restore the pipeline — code side done 2026-11-28; run half deliberately open.**
 `push: branches: [main]` on `backend-ci.yml` / `frontend-ci.yml`; `scripts/ci/**` in all four path
@@ -261,7 +264,7 @@ deciding gate moved to the 0–4 ms jitter control, **red before (fills 13/16/14
 after**, Suite after the deletion: **3 failed / 1102 passed / 6 skipped** — baseline minus the three
 deleted tests.
 
-**Still unverified**: `tests/e2e` and `tests/ci`; `TEST_COVERAGE.md`'s three hand-copied numbers; GitHub
+**Still unverified**: `tests/ci`; `TEST_COVERAGE.md`'s three hand-copied numbers; GitHub
 secrets and branch protection; whether `alpaca-integration` ever ran; the ≤50 mock-test estimate;
 G-PAPER's `PA` prefix (memory-based, check Alpaca docs); **G-CI run half MET 2026-11-29**, PR #20, four named triggered runs: Backend CI **failure**
 (`3 failed, 1113 passed, 6 skipped` — the same F-21/F-22 three, so CI now reports reality instead of
