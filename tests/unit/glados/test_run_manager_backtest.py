@@ -1158,7 +1158,6 @@ class TestResultCapture:
         for key in [
             "total_return",
             "total_return_pct",
-            "annualized_return",
             "max_drawdown",
             "max_drawdown_pct",
             "win_rate",
@@ -1176,11 +1175,15 @@ class TestResultCapture:
             "winning_trades",
             "losing_trades",
             "total_bars",
-            "bars_in_position",
         ]:
             assert isinstance(stats[key], int), (
                 f"stats['{key}'] should be int, got {type(stats[key])}"
             )
+        # D5 deleted the two stats nothing computed.  They used to appear in both
+        # lists above, which is how a constant 0 survived review: a type check proves
+        # a field is a number, never that anyone measured it.
+        for deleted in ("annualized_return", "bars_in_position"):
+            assert deleted not in stats, f"{deleted} came back"
 
     async def test_result_persistence_failure_marks_error(
         self, manager_with_deps: RunManager

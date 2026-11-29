@@ -176,12 +176,13 @@ class RunManager:
             timeframe=result.timeframe,
             symbols=result.symbols,
             final_equity=str(result.final_equity),
-            simulation_duration_ms=result.simulation_duration_ms,
+            # D5 deleted the timed-duration field: nothing ever timed the run, so the
+            # column held a constant 0.  The record's own default keeps that column
+            # filled without the API claiming a measurement it never made.
             total_bars_processed=result.total_bars_processed,
             stats={
                 "total_return": float(result.stats.total_return),
                 "total_return_pct": float(result.stats.total_return_pct),
-                "annualized_return": float(result.stats.annualized_return),
                 "sharpe_ratio": float(result.stats.sharpe_ratio)
                 if result.stats.sharpe_ratio is not None
                 else None,
@@ -200,7 +201,6 @@ class RunManager:
                 if result.stats.profit_factor is not None
                 else None,
                 "total_bars": result.stats.total_bars,
-                "bars_in_position": result.stats.bars_in_position,
                 "total_commission": float(result.stats.total_commission),
                 "total_slippage": float(result.stats.total_slippage),
             },
@@ -258,10 +258,12 @@ class RunManager:
 
         # 3. Drain pending tasks — tasks may spawn children (e.g.
         #    fetch_window → on_data_ready → handle_place_order).
-        #    Returned errors are deliberately ignored, preserving the existing
-        #    behaviour that cleanup never changes a run's terminal state.  (Step
-        #    2 cancelled background_tasks only; pending_tasks failures are not
-        #    assumed to be cancellations — surfacing them is F-24, owned by D5.)
+        #    Returned errors are deliberately ignored here: cleanup runs after the
+        #    executor has already decided the terminal state, and cleanup changing
+        #    that verdict would make the outcome depend on teardown timing.  The
+        #    failures themselves are no longer lost — spawn_tracked_task leaves a
+        #    failed task in the set until a drain reaps it (F-24), so a fast failure
+        #    is collected by the executor's own drain at :579 and decides the run.
         await drain_pending_tasks(ctx.pending_tasks)
 
         # 4-5. Unsubscribe (safe now — all tasks complete)

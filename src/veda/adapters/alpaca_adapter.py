@@ -47,6 +47,7 @@ except ImportError:
     CryptoHistoricalDataClient = None  # type: ignore
     StockHistoricalDataClient = None  # type: ignore
 
+from src.veda.exceptions import SourceUnavailable  # noqa: E402
 from src.veda.interfaces import (  # noqa: E402
     ExchangeAdapter,
     ExchangeOrder,
@@ -478,8 +479,34 @@ class AlpacaAdapter(ExchangeAdapter):
         if limit is not None:
             params["limit"] = limit
 
-        response = await asyncio.to_thread(self._stock_data_client.get_stock_bars, **params)
-        bars_data = response.get(symbol, [])
+        try:
+            response = await asyncio.to_thread(self._stock_data_client.get_stock_bars, **params)
+        except SourceUnavailable:
+            raise
+        except Exception as exc:  # noqa: BLE001 - the SDK raises many transport types
+            # Same rule as the shape check below: a request that could not be
+            # completed is a source failure, and handing back an empty list here is
+            # what made a dead data path look like an empty symbol (F-9).
+            raise SourceUnavailable(
+                f"Alpaca stock bar request for {symbol!r} failed: {type(exc).__name__}: {exc}"
+            ) from exc
+
+        # F-9: a response that does not carry this symbol is a source that did not
+        # answer, not a symbol with no history.  ``response.get(symbol, [])`` made a
+        # blocked, throttled or malformed request look like a legitimately empty
+        # series, and the route above it turned that into ``200 OK`` with no items.
+        if not isinstance(response, dict) or symbol not in response:
+            raise SourceUnavailable(
+                f"Alpaca stock bar response did not contain {symbol!r}; "
+                "the source did not answer, which is not the same as having no data"
+            )
+
+        bars_data = response[symbol]
+        if not isinstance(bars_data, list):
+            raise SourceUnavailable(
+                f"Alpaca stock bar response for {symbol!r} is {type(bars_data).__name__}, "
+                "expected a list of bars"
+            )
         return [self._map_alpaca_bar(symbol, b) for b in bars_data]
 
     async def get_latest_bar(self, symbol: str) -> Bar | None:

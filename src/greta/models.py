@@ -109,7 +109,6 @@ class BacktestStats:
     # Returns
     total_return: Decimal = Decimal("0")
     total_return_pct: Decimal = Decimal("0")
-    annualized_return: Decimal = Decimal("0")
 
     # Risk metrics
     # NOTE:
@@ -133,7 +132,6 @@ class BacktestStats:
 
     # Time in market
     total_bars: int = 0
-    bars_in_position: int = 0
 
     # Costs
     total_commission: Decimal = Decimal("0")
@@ -163,5 +161,8 @@ class BacktestResult:
     fills: list[SimulatedFill] = field(default_factory=list)
 
     # Timing
-    simulation_duration_ms: int = 0
+    # D5 deleted the simulated-duration field: nothing ever timed the run, so the
+    # attribute was a zero wearing a label.  Adding a timer to rescue it was
+    # considered and rejected — it would measure one process's wall clock, not the
+    # strategy.
     total_bars_processed: int = 0

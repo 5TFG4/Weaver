@@ -91,6 +91,11 @@ class GretaService:
         self._fills: list[SimulatedFill] = []
         self._equity_curve: list[tuple[datetime, Decimal]] = []
         self._current_bars: dict[str, Bar] = {}
+        # Position of the tick being simulated in the sequence this run has advanced
+        # through, so a fill can say which bar it happened on.  ``advance_to`` is one
+        # call per ClockTick and ClockTick carries its own index; counting here keeps
+        # the same meaning without reaching back into the clock.
+        self._bar_index: int = -1
         self._cash: Decimal = initial_cash
         self._subscription_ids: list[str] = []
         self._task_set: set[asyncio.Task[Any]] | None = None
@@ -175,6 +180,7 @@ class GretaService:
         self._fills = []
         self._equity_curve = []
         self._current_bars = {}
+        self._bar_index = -1
         self._cash = self._initial_cash
         self._bar_cache = {}
 
@@ -223,6 +229,9 @@ class GretaService:
         Args:
             timestamp: The timestamp to advance to
         """
+        # 0. One tick in, one bar index further.
+        self._bar_index += 1
+
         # 1. Update current bars for this timestamp
         for symbol in self._symbols:
             if symbol in self._bar_cache:
@@ -436,7 +445,9 @@ class GretaService:
                 continue
 
             # Try to simulate fill
-            fill = self._fill_simulator.simulate_fill(intent, bar, self._fill_config)
+            fill = self._fill_simulator.simulate_fill(
+                intent, bar, self._fill_config, bar_index=self._bar_index
+            )
 
             if fill is not None:
                 # Record fill

@@ -10,15 +10,6 @@ export interface BacktestStatsCardProps {
   result: BacktestResult;
 }
 
-function formatDuration(ms: number): string {
-  if (ms < 1000) return `${ms}ms`;
-  const seconds = ms / 1000;
-  if (seconds < 60) return `${seconds.toFixed(1)}s`;
-  const minutes = Math.floor(seconds / 60);
-  const secs = Math.round(seconds % 60);
-  return `${minutes}m ${secs}s`;
-}
-
 function formatPercent(value: unknown): string {
   if (typeof value !== "number") return "—";
   return `${value.toFixed(2)}%`;
@@ -46,7 +37,6 @@ export function BacktestStatsCard({ result }: BacktestStatsCardProps) {
       label: "Bars Processed",
       value: result.total_bars_processed.toLocaleString(),
     },
-    { label: "Duration", value: formatDuration(result.simulation_duration_ms) },
   ];
 
   return (

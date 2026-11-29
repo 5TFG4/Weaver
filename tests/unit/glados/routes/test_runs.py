@@ -544,8 +544,11 @@ class TestResultsEndpoint:
         assert data["run_id"] == run_id
         assert data["timeframe"] == "1m"
         assert data["final_equity"] == "105000.00"
-        assert data["simulation_duration_ms"] == 1234
         assert data["total_bars_processed"] == 500
+        # D5 removed the simulated-duration field: nothing timed the run, so the API
+        # served a constant 0 under a name that promised a measurement.  Asserting its
+        # absence is the point — a re-added placeholder would fail here.
+        assert "simulation_duration_ms" not in data
         assert isinstance(data["symbols"], list)
 
     def test_result_stats_contains_key_metrics(self, client: TestClient) -> None:

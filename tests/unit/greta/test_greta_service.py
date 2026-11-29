@@ -411,6 +411,44 @@ class TestGretaServiceAdvanceTo:
 
         assert len(service_with_bars.equity_curve) == 1
 
+    async def test_fill_carries_the_bar_index_it_actually_filled_on(
+        self, service_with_bars: GretaService
+    ) -> None:
+        """``bar_index`` is assigned by its caller, not left at a placeholder 0.
+
+        One tick passes with nothing pending, the order is placed, and it fills on the
+        *next* tick — so an honest index is 1.  ``DefaultFillSimulator`` used to
+        hardcode ``bar_index=0,  # Set by caller`` and no caller ever set it, which
+        made every fill in every backtest claim bar 0 and turned the
+        ``(timestamp, bar_index)`` sort in ``greta_service`` into a no-op.
+        """
+        await service_with_bars.advance_to(datetime(2024, 1, 1, 9, 30, tzinfo=UTC))
+
+        intent = make_order_intent(order_type=OrderType.MARKET)
+        await service_with_bars.place_order(intent)
+
+        await service_with_bars.advance_to(datetime(2024, 1, 1, 9, 31, tzinfo=UTC))
+
+        assert len(service_with_bars.fills) == 1
+        assert service_with_bars.fills[0].bar_index == 1
+
+    async def test_two_fills_on_different_bars_get_different_indices(
+        self, service_with_bars: GretaService
+    ) -> None:
+        """Two fills on two bars must be distinguishable by index, not both 0."""
+        first = make_order_intent(order_type=OrderType.MARKET)
+        await service_with_bars.place_order(first)
+        await service_with_bars.advance_to(datetime(2024, 1, 1, 9, 31, tzinfo=UTC))
+
+        second = make_order_intent(order_type=OrderType.MARKET)
+        await service_with_bars.place_order(second)
+        await service_with_bars.advance_to(datetime(2024, 1, 1, 9, 32, tzinfo=UTC))
+
+        indices = [fill.bar_index for fill in service_with_bars.fills]
+
+        assert len(indices) == 2, indices
+        assert len(set(indices)) == 2, indices
+
     async def test_limit_order_fills_when_price_reached(
         self, service_with_bars: GretaService
     ) -> None:

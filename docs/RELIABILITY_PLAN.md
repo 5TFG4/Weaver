@@ -2,8 +2,8 @@
 
 > Authoritative for the work order (D0…D5, then P2) and the gates below; it **supersedes the
 > M15→M16→M17 ordering** in `MILESTONE_PLAN.md`, which stays authoritative for history/counts.
-> Budget 276 lines — the value `wc -l` reports at this commit, restated whenever it changes rather
-> than quietly exceeded (chain 150→190→200→203→217→236→254 as defects and stage records were verified;
+> Budget 309 lines — the value `wc -l` reports at this commit, restated whenever it changes rather
+> than quietly exceeded (chain 150→190→200→203→217→236→254→276→299 as defects and stage records were verified;
 > each increase was paid by deleting stale narrative, never by dropping a `file:line`). Adding a line
 > still means deleting one. No sibling document.
 ## 0. Locked Decisions
@@ -14,7 +14,7 @@
 | D-2 | Bursts, not velocity (gaps of 267 / 239 / 229 days). Every stage = one sitting, local, no secrets. | `git log` | Gates below |
 | D-3 | No Alpaca key at plan time. Everything before P2 is credential-free. | Owner | D4 uses a keyless public source |
 | D-4 | Do not quote any Sharpe/return produced before **G-DET**, **G-WINDOW**, **G-COST** and **F-26**'s fill-timing assertion pass — a limit/stop strategy's Sharpe rests on the current bar's `low`/`high`, which G-COST alone does not cover. | F-3/F-4 | — |
-| D-7b | Substitutions named so far, so the next session does not re-litigate who signed what: **D3 stage gate, D4 proposal, D4 diff, D1b proposal, D5 proposal** — all `openai-codex/gpt-6-astra` by owner ruling, after `claude-relay/claude-opus-5-5` failed four calls with no verdict. Each is per-gate; the designated reviewer must be retried and its sign-off re-requested when its route returns. | Owner, 2026-11-29 |
+| D-7b | Substitutions named so far, so the next session does not re-litigate who signed what: **D3 stage gate, D4 proposal, D4 diff, D1b proposal, D5 proposal** — all `openai-codex/gpt-6-astra` by owner ruling, after `claude-relay/claude-opus-5-5` failed four calls with no verdict. Each is per-gate; the designated reviewer must be retried and its sign-off re-requested when its route returns. **Route fact, recorded because it changes what the substitutions were worth:** when the route returned on 2026-11-29 (D5 diff), the designated reviewer stated it holds **no record** of the D3 stage checkpoint or the D4 requests — those four failures delivered nothing, so those gates were genuinely carried by the substitute under an owner ruling, not by a reviewer who declined. | Owner, 2026-11-29 |
 | D-7 | Gate substitution: when the designated reviewer (`claude-relay/claude-opus-5-5`) cannot answer, the owner may name a substitute for that gate only; a reviewer that did not answer is never approval. Substitutes' *additions* need proof, their deletions and factual corrections are taken. | Owner, 2026-11-28, after two failed opus calls | §5 review log |
 | D-6 | **No gate may claim a backtest produced orders or fills by pointing at `COMPLETED`** — it must assert the expected count itself. Expires when D5 closes F-24. | External review, 2026-11-28 | F-24; every gate in §2–§3 |
 | D-5 | No change lands without: 方案 → 计划 → external review of both → change → review of the diff; checkpoint review at stage boundaries. **A reviewer that does not answer is not approval.** | Owner, 2026-11-28 | `Reviewed-by: <reviewer> <verdict> <path>` in each commit message; stage verdicts in §5. Gate route is `claude-relay/claude-opus-5-5`, substituted by `openai-codex/gpt-6-astra` while that route is down — and additions from the substitute are treated as new requirements needing their own proof, because its bias is over-engineering |
@@ -46,11 +46,14 @@ Line-by-line on 2026-11-28 @ `fb68da8`. Corrected 2026-11-28 after external revi
 | F-18 | **The documented local entry point does not exist.** `README.md:117,124,127` tells you to run `scripts/ci/compose-smoke-local.sh` with three option examples; that file is not in the repo (the real one is `compose-smoke.sh`) | `ls scripts/ci/`, `README.md:112-131` | D0 |
 | F-19 | **A second, unbounded look-ahead channel**: the `FetchWindow` emitted from `on_data` is sent without a tick, so it carries no `as_of`, and the no-`as_of` branch returns the **whole bar cache sorted**, future bars included | `marvin/strategy_runner.py:155-161`, `greta/greta_service.py:285-286` | **D3 ✓ `9b9080c`** (as_of stamped at the source; the raise is a backstop F-24 can swallow) |
 | F-20 | Placeholder values in `docker/example.env` are non-empty (`ALPACA_LIVE_API_KEY=your_api_key`) and `has_live_credentials` is just a non-empty test → copying the template reads as "live configured" | `docker/example.env:33-35`, `config.py:124-128` | G-PAPER |
-| F-21 | **A unit test reaches the broker**: `tests/unit/glados/services/test_event_pipeline.py::TestLiveFetchWindowClosedLoop` makes a real HTTP call through `alpaca/common/rest.py:201`, and the run logs `VedaService connect failed (mode=paper)` — this is one of the three D0 failures (the other two are F-22), and it is F-20 made visible | `baseline.md`, `glados/app.py:129` | D5 |
+| F-21 | **A unit test reaches the broker** — D5 fixed this **for that one test only**: the shared unit fixture still makes the real call (F-31), so do not read F-21 as closed repo-wide: `tests/unit/glados/services/test_event_pipeline.py::TestLiveFetchWindowClosedLoop` makes a real HTTP call through `alpaca/common/rest.py:201`, and the run logs `VedaService connect failed (mode=paper)` — this is one of the three D0 failures (the other two are F-22), and it is F-20 made visible | `baseline.md`, `glados/app.py:129` | D5 |
 | F-24 | **Fast-failing detached work is invisible, and a test leans on it.** `task_utils.py:30-38` discards a task from `ctx.pending_tasks` in its done-callback and only logs the exception, so anything finishing before a drain can never reach `drain_errors` (`run_manager.py:564`, helper `task_utils.py:46-66`) — seen live: `AttributeError` swallowed, run still COMPLETED. `tests/fixtures/strategies.py:156` sends `side="buy"` as a plain `str` while `strategy_runner.py:216` reads `.value` (`StrategyAction` is a plain frozen dataclass, `base_strategy.py:38`, nothing coerces it), so every order from that fixture raises and vanishes, while `test_backtest_flow.py::test_backtest_processes_strategy_actions` asserts only status + 3 events — never an order or fill — and CI runs it (`backend-ci.yml:82`) | `task_utils.py:30-38`, `strategies.py:156`, `strategy_runner.py:216` | D5 |
 | F-25 | **`equity_curve` loses precision into the DB**: in-memory is `Decimal` (`greta_service.py:543`) but persistence writes `float(point[1])` (`run_manager.py:205-208`), so the stored curve the UI reads is not the curve the ledger computed | `run_manager.py:205-208` | **D3 ✓ `9b9080c`** (storage exact, wire still float; pre-D3 rows stay float-rounded) |
 | F-27 | **Compose Smoke can never pass on a GitHub runner as configured**: `docker/docker-compose.yml:9,32` bind-mounts host `/etc/timezone` and `runc` fails to mount it (`OCI runtime create failed … error mounting "/etc/timezone"`), so the lane dies before the app starts. This **falsifies D1's attribution**, which blamed this nested-container host alone | PR #20 run 46204874321 | D1b |
 | F-30 | **A health endpoint that cannot fail**: `healthz()` returns `HealthResponse(status="ok", version="0.1.0")` — no DB, no dependency, no path to 503 — while `test_health.py` already expects "DB down → 503". The compose healthcheck and `compose-smoke.sh` therefore certify an app that never checked anything. My earlier wording here ("healthz is DB-only, keep it so") described an intention as a fact; corrected at review | `glados/routes/health.py:23` | D5 |
+| F-31 | **The shared unit `client` fixture still constructs a real broker client**: `tests/unit/glados/conftest.py:37` boots the app lifespan, so route tests reach `paper-api.alpaca.markets` and the log shows `APIError: unauthorized`. Harmless with no credentials, but a unit test that depends on the network can pass or fail for reasons this repo does not control. Found while fixing F-21, which is fixed only for the one test that now carries a guard | `tests/unit/glados/conftest.py:37` | P2 (egress work) |
+| F-32 | **A source failure on the live path is indistinguishable from "no data" for its consumer**: when `live.FetchWindow` cannot be served, the consumer only learns that no `WindowReady` arrived — F-9's shape one rung further out. v3 kept live paths out of D5's scope deliberately, so this is numbered here rather than left in delivery prose | delivery record, D5 round | P2 |
+| F-33 | **A cold start with the database down exits instead of serving 503**: `/healthz` reports 503 honestly once the process is up, but startup dies in `recover()` before anything can answer, so an orchestrator sees a crash loop rather than a degraded service | `run_manager.py:675` | **D5b** |
 | F-29 | **A version spec that does nothing**: `docker/e2e/Dockerfile:17` passes `playwright>=1.40.0 pytest-playwright>=0.5.0` unquoted, so the shell treats `>=` as a redirect — nothing is pinned (a measured build pulled 1.65.2) and the build writes junk files named `=1.40.0` and `=0.5.0`. Found while fixing F-28; deliberately not fixed there, because D1b was approved as two changes | e2e build log `d4-ingest/e2e-build_d1b_20261129.log` | D5 |
 | F-28 | **E2E image build fails**: the bundled Playwright node needs `libatomic.so.1` since 1.65 ([official
 note](https://github.com/microsoft/playwright/blob/main/docs/src/intro-python.md)); it is missing from
@@ -153,6 +156,13 @@ from the run's config in the same change.
 `total_commission > 0` and the exact fill price; a buy-everything case cannot drive `_cash` negative;
 plus **one limit/stop timing assertion covering F-26**.
 
+**D5b · Boot degraded, not dead** (F-33, named at D5's close on the designated reviewer's request). With
+the database unreachable at process start, the app must come up and answer `/healthz` with 503 instead of
+exiting in `recover()` — an orchestrator restarts a crash loop and a health endpoint that never got to
+answer proves nothing about the app. **Gate G-BOOT**: stop the database before launching, then assert the
+process serves 503 and logs why; start it again and assert 200. Measured both halves, no softening of the
+check.
+
 **D5 · Stop lying (~1 day, five items).** healthz implements the DB check it claims (F-30), staying new `/status` with
 `paper | mock | not_configured` (`tests/unit/glados/routes/test_health.py`, 4 tests, become
 "DB down → 503"). Remove `annualized_return`, `bars_in_position`, `simulation_duration_ms` from
@@ -244,33 +254,56 @@ Still open after it: **F-24** (fast failures invisible) and **F-26** (limit/stop
 fills) are not closed; pre-D3 stored rows are float-rounded and cannot be recovered. Not proven: the
 realtime/paper clock path, which has no test coverage (the runner's `as_of` change reaches it).
 
-**D1, same day**: `compose-smoke.sh` ran once and **failed** — images built, `db` healthy, then the
-backend container could not start because this host's `/etc/timezone` is a **directory** while
-`docker/docker-compose.yml:9,32` and `docker/docker-compose.dev.yml:12,36` bind-mount it as a file (my earlier citation `docker-compose.yml:9-10,32-33` had the wrong path and range — corrected, not quietly reused). Recorded then as a property of this
-nested-container host — **that attribution was wrong**: PR #20 hit the same mount failure on a GitHub
-runner (F-27), so it is the compose file and the lane is unrunnable everywhere as written. `trap` cleanup held (nothing left
-behind). The lock (87 pins) installs into an empty venv and reproduces D0 exactly.
+**D1, same day**: `compose-smoke.sh` ran once and **failed** — images built, `db` healthy, backend could
+not start: this host's `/etc/timezone` is a **directory** while `docker/docker-compose.yml:9,32` and
+`docker/docker-compose.dev.yml:12,36` bind-mount it as a file (my earlier citation
+`docker-compose.yml:9-10,32-33` had the wrong path and range — corrected, not quietly reused). Blaming the
+host was **wrong** — PR #20 hit it on a GitHub runner too (F-27), so the lane is unrunnable everywhere as
+written; `trap` cleanup held. The lock (87 pins) installs into an empty venv and reproduces D0 exactly.
 
-**G-CI offline evidence** (`scratch/d0-baseline-20261128/d1-yaml-check.py`, exit 0, all 9 PASS):
-push→main on both fast lanes; `scripts/ci/**` in all four PR filters and in both push filters;
-backend's two events cover `requirements*.txt`; smoke/e2e still PR+manual.
+**G-CI offline evidence** (`scratch/d0-baseline-20261128/d1-yaml-check.py`, exit 0, all 9 PASS): push→main
+on both fast lanes; `scripts/ci/**` in all four PR filters and both push filters; backend's two events
+cover `requirements*.txt`; smoke/e2e still PR+manual.
 
-**G-REPRO qualifier**: the lock was frozen *from* the D0 environment, so "a lock-only venv reproduces
-D0 exactly" proves the freeze is **complete**, not that CI is reproducible: that would also need the
-runner image pinned, and `alpaca-integration.yml:42,46` still installs unpinned `requirements.dev.txt`.
+**G-REPRO qualifier**: the lock was frozen *from* D0, so "a lock-only venv reproduces D0 exactly" proves
+the freeze **complete**, not CI reproducible — that needs the runner image pinned too, and
+`alpaca-integration.yml:42,46` still installs unpinned `requirements.dev.txt`.
 
-**D2, measured 2026-11-28.** The pre-registered red-first check **failed**: with no jitter the old
-code was already 3/3 identical on both legs, so the gate could not distinguish old from new; the
-deciding gate moved to the 0–4 ms jitter control, **red before (fills 13/16/14) → 3/3 identical
-after**, Suite after the deletion: **3 failed / 1102 passed / 6 skipped** — baseline minus the three
-deleted tests.
+**D2, measured 2026-11-28**: red-first check **failed** (no jitter → old code already 3/3 identical on
+both legs), deciding gate became the 0–4 ms jitter control, **13/16/14 red → 3/3 green**; suite after the
+deletion **3 failed / 1102 passed / 6 skipped** — baseline minus the three deleted tests.
 
-**Still unverified**: `tests/ci`; `TEST_COVERAGE.md`'s three hand-copied numbers; GitHub
-secrets and branch protection; whether `alpaca-integration` ever ran; the ≤50 mock-test estimate;
-G-PAPER's `PA` prefix (memory-based, check Alpaca docs); **G-CI run half MET 2026-11-29**, PR #20, four named triggered runs: Backend CI **failure**
-(`3 failed, 1113 passed, 6 skipped` — the same F-21/F-22 three, so CI now reports reality instead of
-staying silent), Frontend CI **success**, Compose Smoke **failure** before the app starts (F-27), E2E
-**failure** during image build (F-28). CI being green was never the gate; CI being *observable* was.
+**Still unverified**: `tests/ci`; `TEST_COVERAGE.md`'s three hand-copied numbers; GitHub secrets and
+branch protection; whether `alpaca-integration` ever ran; the ≤50 mock-test estimate; G-PAPER's `PA`
+prefix (memory-based, check Alpaca docs). **G-CI run half MET 2026-11-29** (PR #20, four named runs):
+Backend CI **failure** (`3 failed, 1113 passed, 6 skipped` — the same F-21/F-22 three, so CI reports
+reality instead of staying silent), Frontend **success**, Compose Smoke **failure** before the app starts
+(F-27), E2E **failure** during image build (F-28). CI green was never the gate; CI *observable* was.
 
+**D5, measured 2026-11-29** (red-first on all five items; each red was a real assertion, recorded first).
+**F-30**: `/healthz` probes `SELECT 1` under a 2 s bound and 503s with the reason — measured live both
+halves: DB up `HTTP 200 {"status":"ok",…,"detail":null}`; after `docker stop` `HTTP 503
+{"status":"unavailable",…,"detail":"InterfaceError: … connection is closed [SQL: SELECT 1]"}`. Measured
+and **not fixed**: a cold start with the DB down never reaches healthz — the lifespan dies in
+`run_manager.py:675` (`recover()`), so the 503 speaks only for a process that started. `/status` is
+`paper | mock | not_configured` plus D4's `source_banner()` verbatim (measured `not_configured` /
+`declared source: unknown (unverified)`) and nothing else. The three never-computed metrics are gone from
+schema, API, `types.ts` and the card (grep 0) and from `greta/models.py`; `bar_index` is now a required
+keyword its caller passes, so `greta_service.py:619`'s sort key is not decorative. **F-9**: the adapter
+raises `SourceUnavailable` where it served `response.get(symbol, [])`, mapped to 503 at the route —
+acceptance is HTTP-level on the real route, so an unanswered request is no longer `200 + []`. **F-24**:
+`spawn_tracked_task` leaves a *failed* task in `pending_tasks` until a drain reaps it, which feeds the
+terminal decision already present at `run_manager.py:580-586`; no new error channel, nothing shared with
+candles. The three CI reds became behaviour probes through the ASGI app (healthz and SSE each with their
+own) and an offline closed loop over `handle_live_fetch_window` with a module-scoped `TradingClient`
+guard — **test isolation only, no runtime-egress claim**. Suite with DB **0 failed / 1249 passed /
+6 skipped** (baseline's 3 now green; +39 new tests, each attributed); lint + mypy clean; `haro` 209
+passed (was 205) with eslint clean. G-DET both legs GREEN, jitter 3/3, 4 fills, 48 equity points,
+projection `f1d084bff80ca580` → `ec8e0f69b5b3ddf7`: only `bar_index` moved (0 → 20/28/36/44 = minutes
+after window start), equity byte-identical — intended, not drift. Compose `API healthy (try 2)` +
+`SMOKE OK`. F-29 quoted: built once, `playwright 1.65.2` / `pytest-playwright 0.10.0`, `/app` empty (was
+`=1.40.0`, `=0.5.0`), image deleted. **Not done / not proven**: the `backtest_results.simulation_duration_ms`
+column stays (no migration in scope); live-path source failures on `live.FetchWindow` are logged, not
+surfaced; runtime egress control is absent (the guard is module-local); realtime/paper clock untested.
 **Re-entry checklist**: `git log --oneline origin/main -5` → §0 plus the unmet gates → `bash
 scripts/ci/check-all.sh` (the smoke lane fails per F-27) → start at the first unmet gate.

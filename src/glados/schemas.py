@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from datetime import datetime
 from enum import StrEnum
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_serializer, model_validator
 
@@ -44,10 +44,28 @@ class RunStatus(StrEnum):
 
 
 class HealthResponse(BaseModel):
-    """Health check response."""
+    """Health check response.
+
+    ``detail`` is the reason a failing probe failed.  It is ``None`` on success, and
+    required-in-spirit on failure: a 503 with no reason is a second lie (F-30).
+    """
 
     status: str
     version: str
+    detail: str | None = None
+
+
+class StatusResponse(BaseModel):
+    """Runtime status response — the whole surface is these two fields.
+
+    ``mode`` is ``paper`` only when a broker adapter is actually connected;
+    ``mock`` says the prices and orders on screen are simulated; ``not_configured``
+    says there is no broker configuration at all.  ``source_label`` is D4's banner,
+    rendered by ``src.veda.ingest.source_banner`` — never assembled here.
+    """
+
+    mode: Literal["paper", "mock", "not_configured"]
+    source_label: str
 
 
 # =============================================================================
@@ -140,7 +158,6 @@ class BacktestStatsSchema(BaseModel):
     # Returns
     total_return: float = 0.0
     total_return_pct: float = 0.0
-    annualized_return: float = 0.0
 
     # Risk metrics
     sharpe_ratio: float | None = None
@@ -161,7 +178,6 @@ class BacktestStatsSchema(BaseModel):
 
     # Time in market
     total_bars: int = 0
-    bars_in_position: int = 0
 
     # Costs
     total_commission: float = 0.0
@@ -204,7 +220,6 @@ class BacktestResultResponse(BaseModel):
     timeframe: str
     symbols: list[str]
     final_equity: str
-    simulation_duration_ms: int
     total_bars_processed: int
     stats: BacktestStatsSchema
     equity_curve: list[EquityCurvePoint]

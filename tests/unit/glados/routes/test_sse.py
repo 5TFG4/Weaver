@@ -20,13 +20,51 @@ class TestSSEStreamEndpoint:
     """Tests for GET /api/v1/events/stream."""
 
     def test_endpoint_exists(self, client: TestClient) -> None:
-        """SSE endpoint should be registered."""
-        from src.glados.app import create_app
+        """The stream route must answer a real request as an SSE stream.
 
-        app = create_app()
-        routes = [getattr(r, "path", None) for r in app.routes]
+        This asserted ``"/api/v1/events/stream" in [getattr(r, "path", None) for r in
+        app.routes]`` — a claim about FastAPI's internal route list, which on fastapi
+        0.165 mostly reports no ``path`` at all.  That could not pass, and had it
+        passed it still would not have shown a working stream.  The probe here is the
+        endpoint's own: content type, the ``retry:`` frame its generator emits first,
+        and one broadcast event arriving on the wire.  ``/healthz`` answering proves
+        nothing about this route, so nothing here borrows that probe.
+        """
+        import asyncio
+        import threading
 
-        assert "/api/v1/events/stream" in routes
+        async def publish() -> None:
+            await asyncio.sleep(0.05)
+            await client.app.state.broadcaster.publish(  # type: ignore[union-attr]
+                "run.Started", {"run_id": "run-sse-probe", "status": "running"}
+            )
+
+        publisher = threading.Thread(target=lambda: asyncio.run(publish()))
+        publisher.start()
+
+        try:
+            with client.stream("GET", "/api/v1/events/stream") as response:
+                assert response.status_code == 200, response.text
+                assert response.headers["content-type"].startswith("text/event-stream")
+
+                frames: list[str] = []
+                for line in response.iter_lines():
+                    frames.append(line)
+                    if len(frames) >= 5:
+                        break
+        finally:
+            publisher.join(timeout=5)
+
+        body = "\n".join(frames)
+        assert "retry:" in body, frames
+        assert "event: run.Started" in body, frames
+        assert "run-sse-probe" in body, frames
+
+    def test_unmatched_stream_path_is_not_served(self, client: TestClient) -> None:
+        """The probe above means something only if a wrong path really misses."""
+        response = client.get("/api/v1/events/stream-not-a-real-route")
+
+        assert response.status_code == 404
 
     def test_broadcaster_in_app_state(self, app: FastAPI) -> None:
         """Broadcaster should be available in app.state after lifespan."""

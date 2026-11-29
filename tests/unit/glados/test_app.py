@@ -8,6 +8,7 @@ TDD: Write tests first, then implement.
 from __future__ import annotations
 
 from fastapi import FastAPI
+from fastapi.testclient import TestClient
 
 from src.config import WeaverConfig
 
@@ -55,14 +56,30 @@ class TestCreateApp:
 
         assert app.state.settings is not None
 
-    def test_healthz_route_registered(self, test_settings: WeaverConfig) -> None:
-        """App should have /api/v1/healthz route registered."""
-        from src.glados.app import create_app
+    def test_healthz_route_registered(self, client: TestClient) -> None:
+        """A request through the ASGI app must reach the healthz handler.
 
-        app = create_app(settings=test_settings)
-        routes = [getattr(route, "path", None) for route in app.routes]
+        This used to assert ``"/api/v1/healthz" in [getattr(r, "path", None) for r in
+        app.routes]``, which tested the shape of FastAPI's internal route list rather
+        than the app.  On fastapi 0.165 most entries report no ``path`` at all, so the
+        assertion could only fail — and it was failing for a reason that had nothing to
+        do with whether the route worked.  A request either reaches the handler or it
+        does not, and that is the thing worth pinning.
+        """
+        response = client.get("/api/v1/healthz")
 
-        assert "/api/v1/healthz" in routes
+        assert response.status_code == 200, response.text
+        assert response.json()["status"] == "ok"
+
+    def test_unknown_route_is_not_served(self, client: TestClient) -> None:
+        """The probe above means something: a path that is not routed gets 404.
+
+        Without this half, a catch-all that answered 200 anywhere would satisfy
+        ``test_healthz_route_registered`` just as well.
+        """
+        response = client.get("/api/v1/healthz-not-a-real-route")
+
+        assert response.status_code == 404
 
 
 class TestAppLifespanWiring:

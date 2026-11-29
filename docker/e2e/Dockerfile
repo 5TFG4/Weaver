@@ -14,7 +14,11 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 
 # Install Playwright + Chromium browser binary
-RUN pip install --no-cache-dir playwright>=1.40.0 pytest-playwright>=0.5.0 \
+# F-29: the version specs must be quoted.  Unquoted, the shell reads ``>=1.40.0`` as a
+# redirect — pip received only ``playwright`` and ``pytest-playwright``, and the build
+# silently created files named ``=1.40.0`` and ``=0.5.0`` in /app.  So the image had no
+# version floor at all while looking pinned, and left junk behind as proof.
+RUN pip install --no-cache-dir "playwright>=1.40.0" "pytest-playwright>=0.5.0" \
     && playwright install chromium --with-deps
 
 # Copy project source (tests + src needed for imports)
