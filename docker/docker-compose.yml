@@ -6,7 +6,7 @@ services:
     ports:
       - "${HOST_PORT_PROD}:8000" # FastAPI
     volumes:
-      - /etc/timezone:/etc/timezone:ro
+      # No /etc/timezone bind-mount: runc fails to mount it, so the container dies before the app starts (F-27)
       - /etc/localtime:/etc/localtime:ro
     environment:
       - DB_URL=postgresql+asyncpg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}
@@ -29,7 +29,7 @@ services:
     ports:
       - "${FRONTEND_PORT_PROD}:80" # Nginx serving built React app
     volumes:
-      - /etc/timezone:/etc/timezone:ro
+      # No /etc/timezone bind-mount: runc fails to mount it, so the container dies before the app starts (F-27)
       - /etc/localtime:/etc/localtime:ro
     depends_on:
       - backend

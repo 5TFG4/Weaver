@@ -6,6 +6,13 @@ COPY docker/backend/requirements.txt docker/backend/requirements.dev.txt /tmp/de
 RUN pip install --no-cache-dir -r /tmp/deps/requirements.dev.txt \
     && rm -rf /tmp/deps
 
+# The node binary Playwright bundles needs libatomic.so.1 since Playwright 1.65, and the
+# failure is not test-time: `playwright install` runs node during the build, so without
+# this library the image build itself dies before any test exists (F-28). Hence: apt first.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends libatomic1 \
+    && rm -rf /var/lib/apt/lists/*
+
 # Install Playwright + Chromium browser binary
 RUN pip install --no-cache-dir playwright>=1.40.0 pytest-playwright>=0.5.0 \
     && playwright install chromium --with-deps
