@@ -423,3 +423,8 @@ class CandleListResponse(BaseModel):
     symbol: str
     timeframe: str
     items: list[CandleResponse]
+    # How current this answer is. A range query over stored bars can legitimately return
+    # history — old data is a correct answer here, unlike a strategy's window request, which
+    # refuses stale bars (F-6/P2-0). Saying how old the newest bar is stops a caller from
+    # reading a stale range as current. None when there is nothing to date.
+    newest_timestamp: datetime | None = None

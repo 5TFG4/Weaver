@@ -11,12 +11,13 @@ from datetime import UTC, datetime, timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 
-from src.glados.dependencies import get_market_data_service, get_veda_service
+from src.glados.dependencies import get_bar_repository, get_veda_service
 from src.glados.schemas import CandleListResponse, CandleResponse
-from src.glados.services.market_data_service import Candle, MockMarketDataService
 from src.veda import VedaService
 from src.veda.exceptions import SourceUnavailable
 from src.veda.models import Bar
+from src.walle.repositories.bar_repository import Bar as StoredBar
+from src.walle.repositories.bar_repository import BarRepository
 
 logger = logging.getLogger(__name__)
 
@@ -80,18 +81,21 @@ def _resolve_bar_window(
     return effective_start, effective_end
 
 
-def _candle_to_response(candle: Candle) -> CandleResponse:
-    """Convert internal Candle to CandleResponse."""
+def _stored_bar_to_response(bar: StoredBar, timeframe: str) -> CandleResponse:
+    """Convert a bar read from the store to CandleResponse.
+
+    ``trade_count`` and ``vwap`` are not part of the ``bars`` table, so a stored answer
+    carries what the store actually has rather than inventing the missing fields.
+    """
     return CandleResponse(
-        symbol=candle.symbol,
-        timeframe=candle.timeframe,
-        timestamp=candle.timestamp,
-        open=str(candle.open),
-        high=str(candle.high),
-        low=str(candle.low),
-        close=str(candle.close),
-        volume=str(candle.volume),
-        trade_count=candle.trade_count,
+        symbol=bar.symbol,
+        timeframe=timeframe,
+        timestamp=bar.timestamp,
+        open=str(bar.open),
+        high=str(bar.high),
+        low=str(bar.low),
+        close=str(bar.close),
+        volume=str(bar.volume),
     )
 
 
@@ -118,12 +122,15 @@ async def get_candles(
     end: datetime | None = Query(default=None, description="Inclusive end time (UTC)"),
     limit: int = Query(default=100, ge=1, le=1000),
     veda_service: VedaService | None = Depends(get_veda_service),
-    market_data_service: MockMarketDataService = Depends(get_market_data_service),
+    bar_repository: BarRepository | None = Depends(get_bar_repository),
 ) -> CandleListResponse:
     """
     Get OHLCV candles.
 
-    Uses VedaService when available and falls back to mock data otherwise.
+    Only real sources answer: ``VedaService`` when one is configured, otherwise the bars
+    already in the store.  With neither, the answer is 503 with the reason — P2-0 deleted
+    the mock generator that used to fill this gap, and F-9's rule (``SourceUnavailable``
+    above) says an unserviceable request must not be dressed up as data.
     """
     if veda_service is not None:
         resolved_start, resolved_end = _resolve_bar_window(
@@ -151,19 +158,44 @@ async def get_candles(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                 detail=f"Candle source unavailable for {symbol}: {exc}",
             ) from exc
+        live_items = [_bar_to_response(bar, timeframe) for bar in bars]
         return CandleListResponse(
             symbol=symbol,
             timeframe=timeframe,
-            items=[_bar_to_response(bar, timeframe) for bar in bars],
+            items=live_items,
+            # max(), not items[-1]: the answer must state its own age correctly even if a
+            # source hands back rows in the other order.
+            newest_timestamp=(max(item.timestamp for item in live_items) if live_items else None),
         )
 
-    candles = await market_data_service.get_candles(
-        symbol=symbol,
+    resolved_start, resolved_end = _resolve_bar_window(
         timeframe=timeframe,
         limit=limit,
+        start=start,
+        end=end,
     )
+    if bar_repository is None:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=(
+                f"No candle source available for {symbol}: no live data source is configured "
+                "and no stored-bar repository is wired"
+            ),
+        )
+    effective_end = (
+        resolved_end if resolved_end is not None else _align_default_end(_utc_now(), timeframe)
+    )
+    stored = await bar_repository.get_bars(
+        symbol=symbol,
+        timeframe=timeframe,
+        start=resolved_start,
+        end=effective_end,
+    )
+    stored_items = [_stored_bar_to_response(bar, timeframe) for bar in stored]
     return CandleListResponse(
         symbol=symbol,
         timeframe=timeframe,
-        items=[_candle_to_response(c) for c in candles],
+        items=stored_items,
+        # max() for the same reason as the live branch above.
+        newest_timestamp=(max(item.timestamp for item in stored_items) if stored_items else None),
     )

@@ -22,6 +22,7 @@ from src.events.log import InMemoryEventLog
 from src.events.protocol import Envelope
 from src.glados.app import handle_live_fetch_window
 from src.veda.exceptions import SourceUnavailable
+from src.walle.repositories.bar_repository import Bar
 
 
 def _appended(event_log: InMemoryEventLog) -> list[Envelope]:
@@ -540,31 +541,47 @@ def no_real_trading_client(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(alpaca_adapter, "TradingClient", refuse)
 
 
-class _FakeMarketData:
-    """A market-data source the test controls completely."""
+class _FakeBarRepository:
+    """A stored-bar source the test controls completely (P2-0: fakes belong in tests).
 
-    def __init__(self, *, candles: list[Any] | None = None, fails: bool = False) -> None:
-        self._candles = candles if candles is not None else [_fake_candle(i) for i in range(3)]
+    Same two read methods ``BarRepository`` offers; the handler under test calls them
+    with keywords, exactly as it does in production.
+    """
+
+    def __init__(self, *, bars: list[Any] | None = None, fails: bool = False) -> None:
+        self._bars = bars if bars is not None else [_fake_bar(i) for i in range(3)]
         self._fails = fails
         self.calls: list[dict[str, Any]] = []
 
-    async def get_candles(self, *, symbol: str, timeframe: str, limit: int) -> list[Any]:
-        self.calls.append({"symbol": symbol, "timeframe": timeframe, "limit": limit})
+    async def get_bars(self, symbol: str, timeframe: str, start: Any, end: Any) -> list[Any]:
+        self.calls.append({"symbol": symbol, "timeframe": timeframe, "start": start, "end": end})
         if self._fails:
             raise SourceUnavailable(f"{symbol}: source refused (test fault)")
-        return self._candles[:limit]
+        return [bar for bar in self._bars if start <= bar.timestamp <= end]
+
+    async def get_latest_bar(self, symbol: str, timeframe: str) -> Any:
+        self.calls.append({"latest": symbol})
+        matching = [bar for bar in self._bars if bar.timestamp]
+        return max(matching, key=lambda bar: bar.timestamp) if matching else None
 
 
-def _fake_candle(index: int) -> Any:
-    class _Candle:
-        timestamp = datetime(2024, 1, 1, tzinfo=UTC) + timedelta(minutes=index)
-        open = Decimal("100")
-        high = Decimal("101")
-        low = Decimal("99")
-        close = Decimal("100.5")
-        volume = Decimal("7")
+def _fake_bar(index: int) -> Any:
+    """A stored bar three, two and one minute before ``_FETCH_AS_OF``."""
+    return Bar(
+        symbol="BTC/USD",
+        timeframe="1m",
+        timestamp=_FETCH_AS_OF - timedelta(minutes=3 - index),
+        open=Decimal("100"),
+        high=Decimal("101"),
+        low=Decimal("99"),
+        close=Decimal("100.5"),
+        volume=Decimal("7"),
+    )
 
-    return _Candle()
+
+#: The tick the window is asked for.  Production always attaches one
+#: (``strategy_runner.py:204-206``), so the closed loop below sends one too.
+_FETCH_AS_OF = datetime(2024, 1, 1, 10, 0, tzinfo=UTC)
 
 
 class TestLiveFetchWindowClosedLoop:
@@ -572,22 +589,24 @@ class TestLiveFetchWindowClosedLoop:
 
     The loop is the production one: ``handle_live_fetch_window`` is the function the
     app's lifespan subscribes, so appending a ``live.FetchWindow`` and reading the log
-    back exercises the real consumer.  Only the market-data source is fake, and it is
-    fake on purpose — the point is the wiring, not Alpaca.  The previous version of
-    this test appended an envelope to a bare ``InMemoryEventLog`` with no consumer
-    attached and asserted the envelope came back, which could not fail.
+    back exercises the real consumer.  Only the stored-bar source is fake, and it is
+    fake on purpose — the point is the wiring, not the database.  Since P2-0 that
+    source is the ``BarRepository`` the app builds, so the fake answers with bars the
+    test placed, never with generated ones.  The previous version of this test appended
+    an envelope to a bare ``InMemoryEventLog`` with no consumer attached and asserted
+    the envelope came back, which could not fail.
     """
 
     async def test_live_fetch_window_emits_data_window_ready(self) -> None:
         """A fetch request on the log must come back as a ready window."""
         event_log = InMemoryEventLog()
-        source = _FakeMarketData()
+        source = _FakeBarRepository()
         await event_log.subscribe_filtered(
             event_types=["live.FetchWindow"],
             callback=lambda envelope: handle_live_fetch_window(
                 envelope,
                 event_log=event_log,
-                get_market_data_service=lambda: source,
+                bar_repository=source,
                 run_manager=MagicMock(),
             ),
         )
@@ -597,7 +616,12 @@ class TestLiveFetchWindowClosedLoop:
                 type="live.FetchWindow",
                 producer="test",
                 run_id="run-live-1",
-                payload={"symbol": "BTC/USD", "lookback": 3, "timeframe": "1m"},
+                payload={
+                    "symbol": "BTC/USD",
+                    "lookback": 3,
+                    "timeframe": "1m",
+                    "as_of": _FETCH_AS_OF.isoformat(),
+                },
             )
         )
 
@@ -607,8 +631,16 @@ class TestLiveFetchWindowClosedLoop:
         assert windows, "the consumer never produced a data.WindowReady"
         assert windows[0].payload["symbol"] == "BTC/USD"
         assert len(windows[0].payload["bars"]) == 3
+        assert {bar["close"] for bar in windows[0].payload["bars"]} == {"100.5"}
         assert windows[0].causation_id is not None
-        assert source.calls == [{"symbol": "BTC/USD", "timeframe": "1m", "limit": 3}]
+        assert source.calls == [
+            {
+                "symbol": "BTC/USD",
+                "timeframe": "1m",
+                "start": _FETCH_AS_OF - timedelta(minutes=3),
+                "end": _FETCH_AS_OF,
+            }
+        ]
 
     async def test_a_refusing_source_emits_no_ready_window(self) -> None:
         """Fault injection: a source that refuses must not produce a ready window.
@@ -625,13 +657,13 @@ class TestLiveFetchWindowClosedLoop:
         uncovered.
         """
         event_log = InMemoryEventLog()
-        source = _FakeMarketData(fails=True)
+        source = _FakeBarRepository(fails=True)
         await event_log.subscribe_filtered(
             event_types=["live.FetchWindow"],
             callback=lambda envelope: handle_live_fetch_window(
                 envelope,
                 event_log=event_log,
-                get_market_data_service=lambda: source,
+                bar_repository=source,
                 run_manager=MagicMock(),
             ),
         )
@@ -641,7 +673,12 @@ class TestLiveFetchWindowClosedLoop:
                 type="live.FetchWindow",
                 producer="test",
                 run_id="run-live-1",
-                payload={"symbol": "BTC/USD", "lookback": 3, "timeframe": "1m"},
+                payload={
+                    "symbol": "BTC/USD",
+                    "lookback": 3,
+                    "timeframe": "1m",
+                    "as_of": _FETCH_AS_OF.isoformat(),
+                },
             )
         )
 

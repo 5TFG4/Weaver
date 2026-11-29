@@ -4,16 +4,17 @@ Unit tests for GLaDOS dependency injection.
 
 from __future__ import annotations
 
+from types import SimpleNamespace
 from typing import cast
 from unittest.mock import MagicMock
 
 from fastapi import Request
 
 from src.glados.dependencies import (
+    get_bar_repository,
     get_broadcaster,
     get_domain_router,
     get_event_log,
-    get_market_data_service,
     get_order_service,
     get_run_manager,
     get_settings,
@@ -70,18 +71,25 @@ class TestGetOrderService:
         assert result is app.state.order_service
 
 
-class TestGetMarketDataService:
-    """Tests for get_market_data_service dependency."""
+class TestGetBarRepository:
+    """Tests for the get_bar_repository dependency (P2-0: market data's only source)."""
 
-    def test_returns_market_data_service_from_app_state(self) -> None:
-        """get_market_data_service returns app.state.market_data_service."""
+    def test_returns_bar_repository_from_app_state(self) -> None:
+        """get_bar_repository returns app.state.bar_repository."""
         app = MagicMock()
-        app.state.market_data_service = MagicMock(name="market_data_service")
+        app.state.bar_repository = MagicMock(name="bar_repository")
         request = create_mock_request(app)
 
-        result = get_market_data_service(request)
+        result = get_bar_repository(request)
 
-        assert result is app.state.market_data_service
+        assert result is app.state.bar_repository
+
+    def test_returns_none_when_no_repository_is_wired(self) -> None:
+        """No database means no stored-bar source, and callers must be able to see it."""
+        app = SimpleNamespace(state=SimpleNamespace())
+        request = create_mock_request(app)  # type: ignore[arg-type]
+
+        assert get_bar_repository(request) is None
 
 
 class TestGetBroadcaster:
