@@ -10,6 +10,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from decimal import Decimal
 from unittest.mock import AsyncMock
+from uuid import uuid4
 
 from fastapi.testclient import TestClient
 
@@ -313,6 +314,42 @@ class TestSyncOrderEndpoint:
         response = client.post("/api/v1/orders/any-order/sync")
 
         assert response.status_code == 503
+
+
+class TestOrderIdLength:
+    """The HTTP door cannot accept an id the ledger column cannot hold.
+
+    ``veda_orders.client_order_id`` is ``String(36)`` (src/walle/models.py:124) and a
+    run id already consumes 36 characters, so an over-long id must be refused by the
+    request schema (src/glados/schemas.py:290) — not discovered after the broker
+    accepted the order, which is money moved with no row behind it.
+    """
+
+    def test_over_long_client_order_id_is_refused(self, client: TestClient) -> None:
+        """A 37-character client_order_id is a 422, whatever the service would do."""
+        # The 503 for a missing VedaService is raised by a dependency, which FastAPI
+        # resolves before it validates the body — so reach the door with one wired.
+        client.app.state.veda_service = AsyncMock()  # type: ignore[union-attr]
+        response = client.post(
+            "/api/v1/orders",
+            json={
+                "run_id": str(uuid4()),
+                "client_order_id": "0" * 37,
+                "symbol": "BTC/USD",
+                "side": "buy",
+                # Every other field valid: the 422 must be about the id's length and
+                # nothing else, or this test passes for the wrong reason (it did).
+                "order_type": "market",
+                "qty": "0.001",
+            },
+        )
+
+        assert response.status_code == 422, (
+            f"the door answered {response.status_code} to a 37-character "
+            "client_order_id; the only column for it holds 36 characters"
+        )
+
+        client.app.state.veda_service = None  # type: ignore[union-attr]
 
 
 class TestCancelledAtExposure:

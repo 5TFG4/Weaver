@@ -60,7 +60,7 @@ Line-by-line on 2026-11-28 @ `fb68da8`. Corrected 2026-11-28 after external revi
 
 | ID | Defect | Evidence | Fix |
 | --- | --- | --- | --- |
-| F-1 | Strategy orders always fail, silently: producer omits `run_id`/`client_order_id`, consumer indexes them, exception swallowed | `marvin/strategy_runner.py:214-221`, `glados/services/domain_router.py:86-96`, `veda/veda_service.py:416-417`, `events/log.py:395-409`; admitted in `tests/e2e/test_paper_flow.py:7-8` | P2 |
+| F-1 | **Closed by S1, 2026-11-30** — strategy orders always failed, silently: the producer omitted **both** `run_id` and `client_order_id`, the consumer indexed both, and the exception was swallowed. `payload["run_id"]` at `veda_service.py:416` fired first. The runner now mints a deterministic uuid5 key `(run_id, ts, index, symbol)` (`strategy_runner.py`), the consumer takes `run_id` from the envelope and refuses a keyless request loudly, and crypto's door default is the GTC the paper lane proves. Proven end-to-end from the real producer: `tests/integration/veda/test_paper_order_end_to_end.py`. **Still open**: F-23's cross-run id comparability (deliberately not delivered — `run_id` is in the seed, so two runs cannot block each other), and F-39/P2-4's refusal-visible-on-run-status | old: `marvin/strategy_runner.py:226-238`, `glados/services/domain_router.py:86-96`, `veda/veda_service.py:416-417`, swallowed at `events/log.py:391-410`; both keys indexed since `3528617` (2026-02-02); the honest admission lived at `tests/e2e/test_paper_flow.py:7-8` | S1 ✓ |
 | F-2 | No bar-ingestion path: `save_bars` has no non-test caller; e2e inserts raw SQL | `walle/repositories/bar_repository.py:65`, `tests/e2e/conftest.py` | D4 |
 | F-3 | **Timestamp semantics are shifted one bar.** `ClockTick.ts` is the bar *open*; the window filter `<=` hands the strategy the still-forming bar's full OHLC**V**; positions and the equity curve are marked with that bar's `close`, i.e. a price that only exists one bar later → drawdown/Sharpe are marked ahead. **Market-order fills are NOT front-running** (orders queue at T, fill at the next `advance_to` on bar T+1's `open`, which is exactly when bar T's close becomes knowable — the standard convention). So a strategy using `high/low/volume` is contaminated and the risk metrics are optimistic, but fill prices are honest | `glados/clock/base.py:29`, `greta/greta_service.py:282,392-397,230-239`, `glados/clock/realtime.py:68-80`, `greta/models.py:33` | **D3 ✓ `9b9080c`** (bar-open convention; other fill modes = F-26) |
 | F-4 | Costs/cash unenforced: `GretaService` built without `fill_config`/`initial_cash` → slippage and commission are structurally 0; `_cash` unvalidated (infinite overspend); matching ignores `volume`; a missing bar silently reuses the previous one | `run_manager.py:502-506`, `greta/greta_service.py:492-496,225-231` | D4b |
@@ -431,14 +431,13 @@ Names are `S1…S6` here; the file's other vocabulary is `D*/P*/G*/F-*` (§0–�
 existing stages; **S6 is not a stage of this plan, so D-10 stands unchanged** — going funded remains the
 owner's act.
 
-- **S1 — an order a strategy decided actually goes out.** `F-1` fixed; one end-to-end test from the real
-  producer; deterministic `client_order_id` minted **inside the 36-character budget** (`walle/models.py:124`;
-  `VedaOrder.id` is `String(36)` too at `:123`) and persisted **before** submit; `max_length` on
-  `OrderCreate.client_order_id` (`glados/schemas.py:290`, today `min_length=1` with no maximum, so an
-  over-long id fails *after* the broker accepted the order); the caller-pin test
-  `tests/unit/veda/test_order_door_callers.py` asserting the exact set (adapter `submit_order` from
-  `{order_manager.py:68}`; `VedaService.place_order` from `{routes/orders.py:131, veda_service.py:428}`,
-  plus `handle_place_order` subscribed at `app.py:282`); and the config-loader refusal above.
+- **S1 — an order a strategy decided actually goes out.** The runner mints a deterministic 36-char
+  `client_order_id` (`(run_id, ts, index, symbol)`), the consumer takes `run_id` from the envelope and
+  requires that id, crypto's default `time_in_force` becomes the GTC the paper lane proves, and the HTTP
+  door refuses an over-long id instead of failing after the broker accepted it. End-to-end from the real
+  producer: `tests/integration/veda/test_paper_order_end_to_end.py`. *(Not here: persist-before-submit —
+  §3 rules re-delivery out, dispatch fires once per append (`events/log.py:331,356`) and nothing replays;
+  startup adoption is S5. The caller-pin test belongs to the door work, not to S1.)*
 - **S1b — flatten exists, is wired, and cannot be reached by a stranger** (immediately after S1, not at
   the end). Consume `run.StopRequested` (`marvin/strategy_runner.py:244`, no subscriber today); one broker
   call does the job, because `close_all_positions` already passes `cancel_orders=True`

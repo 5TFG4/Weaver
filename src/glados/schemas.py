@@ -287,7 +287,9 @@ class OrderCreate(BaseModel):
     """Request body for creating an order."""
 
     run_id: str = Field(..., min_length=1)
-    client_order_id: str = Field(..., min_length=1)
+    # String(36) in veda_orders (src/walle/models.py:124); failing here is the
+    # only way to fail before the broker accepts the order.
+    client_order_id: str = Field(..., min_length=1, max_length=36)
     symbol: str = Field(..., min_length=1)
     side: OrderSide
     order_type: OrderType

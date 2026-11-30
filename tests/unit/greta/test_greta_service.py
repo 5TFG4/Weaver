@@ -268,6 +268,9 @@ class TestGretaServiceBacktestPlaceOrderSubscription:
             run_id="run-123",
             payload={
                 "symbol": "BTC/USD",
+                # S1: the producer mints the idempotency key and greta no longer
+                # invents one, so a hand-built payload must carry it too.
+                "client_order_id": "9b8c7d6e-5f44-3a21-0fed-cba987654321",
                 "side": "buy",
                 "qty": "1.0",
                 "order_type": "market",
@@ -1069,6 +1072,8 @@ class TestGretaServiceTaskSetWiring:
         envelope = MagicMock()
         envelope.payload = {
             "symbol": "BTC/USD",
+            # S1: the producer mints the key; greta no longer invents one.
+            "client_order_id": "6c1f0a2b-3d4e-5f60-7182-93a4b5c6d7e8",
             "side": "buy",
             "qty": "1.0",
             "order_type": "market",

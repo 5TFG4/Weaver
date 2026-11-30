@@ -4,9 +4,11 @@ E2E Tests: Paper Trading Flow
 Verifies paper run lifecycle — create, start (RUNNING),
 active status on dashboard, stop (STOPPED), and error handling.
 
-Note: Without Alpaca credentials, VedaService is absent.
-Paper runs start and clock ticks, but orders are silently dropped.
-Tests focus on lifecycle state transitions only.
+Note: Without Alpaca credentials, VedaService is absent and nothing subscribes to
+live.PlaceOrder, so orders still cannot leave — but they are no longer dropped by a
+swallowed KeyError (S1 closed F-1 on 2026-11-30: the runner mints the key, and a
+keyless request is logged).  That nothing subscribes is F-39/P2-4's remaining half,
+not this file's to fix.  Tests focus on lifecycle state transitions only.
 """
 
 from __future__ import annotations
