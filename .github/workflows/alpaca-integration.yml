@@ -2,13 +2,14 @@ name: Alpaca Integration
 
 on:
   workflow_dispatch:
-  schedule:
-    # Once a day, off the top of the hour. A press needs about four minutes to boot, migrate and fill
-    # the bar store, then up to forty-five waiting on a crossover, so a cadence shorter than the press
-    # would overlap — and the venue reads in scripts/ci/paper_run.py are account-wide, so two presses
-    # in flight would read each other's orders and the four checks would stop meaning anything. This
-    # is the automation the owner asked for; the spend it buys is recorded in D-13 (≤2 orders a day).
-    - cron: "17 5 * * *"
+  # No `schedule:` block, and it was removed rather than never written: #34 merged one by accident
+  # (a `git commit --amend` changed only the message and left the stripping unstaged). GitHub evaluates
+  # a workflow's schedule: only on the repository's default branch, so this one could not fire on `dev`
+  # — but it **would** start firing the day `dev` is promoted to `main`, running a daily press the
+  # owner never approved. Ruling behind this file's shape (2026-11-30): the press is a **manual** gate.
+  # It answers "can this build walk the real chain", not "is today worth trading"; a calendar cannot
+  # substitute for evidence the press has not reached, and no order budget belongs in a comment because
+  # nobody has counted the spend of any lane.
   push:
     branches: [main]
     paths:
@@ -82,7 +83,7 @@ jobs:
   # spends no orders by accident, and it only ever *reads* the venue: the account-wide cleanup that
   # the lane above's teardown performs is precisely what must not run while this one is observing.
   paper-run:
-    if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
+    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     # Longer than the adapter lane's five minutes on purpose: this waits on real one-minute bars,
     # produced by the service's own refresh (app.py:375-386) rather than by anything we add here.
