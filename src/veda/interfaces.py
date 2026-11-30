@@ -202,29 +202,6 @@ class ExchangeAdapter(ABC):
     # =========================================================================
 
     @abstractmethod
-    async def get_bars(
-        self,
-        symbol: str,
-        timeframe: str,
-        start: datetime,
-        end: datetime | None = None,
-        limit: int | None = None,
-    ) -> list[Bar]:
-        """
-        Get historical OHLCV bars.
-
-        Args:
-            symbol: Trading symbol (e.g., "BTC/USD")
-            timeframe: Bar timeframe (e.g., "1m", "5m", "1h", "1d")
-            start: Start datetime (UTC)
-            end: End datetime (UTC), defaults to now
-            limit: Max bars to return
-
-        Returns:
-            List of Bar objects, oldest first
-        """
-
-    @abstractmethod
     async def get_latest_bar(self, symbol: str) -> Bar | None:
         """Get the most recent bar for a symbol."""
 

@@ -29,10 +29,7 @@ import httpx  # noqa: E402
 
 # Alpaca SDK imports (lazy imported in connect())
 try:
-    from alpaca.data.historical import (
-        CryptoHistoricalDataClient,
-        StockHistoricalDataClient,
-    )
+    from alpaca.data.historical import StockHistoricalDataClient
     from alpaca.trading.client import TradingClient
     from alpaca.trading.requests import (
         ClosePositionRequest,
@@ -46,10 +43,9 @@ try:
 except ImportError:
     # SDK not installed - will fail at connect() time
     TradingClient = None  # type: ignore
-    CryptoHistoricalDataClient = None  # type: ignore
     StockHistoricalDataClient = None  # type: ignore
 
-from src.veda.exceptions import LiveTradingNotPermitted, SourceUnavailable  # noqa: E402
+from src.veda.exceptions import LiveTradingNotPermitted  # noqa: E402
 from src.veda.interfaces import (  # noqa: E402
     ExchangeAdapter,
     ExchangeOrder,
@@ -156,7 +152,6 @@ class AlpacaAdapter(ExchangeAdapter):
         # Initialize clients (lazy - created on connect())
         self._trading_client: Any = None
         self._stock_data_client: Any = None
-        self._crypto_data_client: Any = None
         self._connected: bool = False
 
     @property
@@ -190,9 +185,9 @@ class AlpacaAdapter(ExchangeAdapter):
         if TradingClient is None:
             raise ImportError("alpaca-py SDK is not installed. Install with: pip install alpaca-py")
 
-        # Verify all SDK classes are available (they're imported together,
-        # but explicit check is safer than assert which can be disabled with -O)
-        if StockHistoricalDataClient is None or CryptoHistoricalDataClient is None:
+        # Verify the SDK classes this adapter builds are available (they're imported
+        # together, but explicit check is safer than assert which can be disabled with -O)
+        if StockHistoricalDataClient is None:
             raise ImportError(
                 "alpaca-py SDK is incomplete. "
                 "Reinstall with: pip install --force-reinstall alpaca-py"
@@ -210,10 +205,6 @@ class AlpacaAdapter(ExchangeAdapter):
             api_key=self._api_key,
             secret_key=self._api_secret,
         )
-        self._crypto_data_client = CryptoHistoricalDataClient(
-            api_key=self._api_key,
-            secret_key=self._api_secret,
-        )
 
         # Verify connection by checking account status
         account = await asyncio.to_thread(self._trading_client.get_account)
@@ -221,7 +212,6 @@ class AlpacaAdapter(ExchangeAdapter):
             # Clean up on failure
             self._trading_client = None
             self._stock_data_client = None
-            self._crypto_data_client = None
             raise ConnectionError(f"Account status is {account.status}, expected ACTIVE")
 
         self._connected = True
@@ -235,7 +225,6 @@ class AlpacaAdapter(ExchangeAdapter):
         """
         self._trading_client = None
         self._stock_data_client = None
-        self._crypto_data_client = None
         self._connected = False
 
     def _require_connection(self) -> None:
@@ -504,55 +493,6 @@ class AlpacaAdapter(ExchangeAdapter):
     # Market Data
     # =========================================================================
 
-    async def get_bars(
-        self,
-        symbol: str,
-        timeframe: str,
-        start: datetime,
-        end: datetime | None = None,
-        limit: int | None = None,
-    ) -> list[Bar]:
-        """Get historical bars from Alpaca."""
-        params = {
-            "symbol_or_symbols": symbol,
-            "timeframe": self._map_timeframe(timeframe),
-            "start": start,
-        }
-        if end is not None:
-            params["end"] = end
-        if limit is not None:
-            params["limit"] = limit
-
-        try:
-            response = await asyncio.to_thread(self._stock_data_client.get_stock_bars, **params)
-        except SourceUnavailable:
-            raise
-        except Exception as exc:  # noqa: BLE001 - the SDK raises many transport types
-            # Same rule as the shape check below: a request that could not be
-            # completed is a source failure, and handing back an empty list here is
-            # what made a dead data path look like an empty symbol (F-9).
-            raise SourceUnavailable(
-                f"Alpaca stock bar request for {symbol!r} failed: {type(exc).__name__}: {exc}"
-            ) from exc
-
-        # F-9: a response that does not carry this symbol is a source that did not
-        # answer, not a symbol with no history.  ``response.get(symbol, [])`` made a
-        # blocked, throttled or malformed request look like a legitimately empty
-        # series, and the route above it turned that into ``200 OK`` with no items.
-        if not isinstance(response, dict) or symbol not in response:
-            raise SourceUnavailable(
-                f"Alpaca stock bar response did not contain {symbol!r}; "
-                "the source did not answer, which is not the same as having no data"
-            )
-
-        bars_data = response[symbol]
-        if not isinstance(bars_data, list):
-            raise SourceUnavailable(
-                f"Alpaca stock bar response for {symbol!r} is {type(bars_data).__name__}, "
-                "expected a list of bars"
-            )
-        return [self._map_alpaca_bar(symbol, b) for b in bars_data]
-
     async def get_latest_bar(self, symbol: str) -> Bar | None:
         """Get latest bar for a symbol."""
         try:
@@ -784,14 +724,3 @@ class AlpacaAdapter(ExchangeAdapter):
     def _parse_timestamp(value: str) -> datetime:
         """Parse Alpaca timestamps with trailing Z into timezone-aware datetimes."""
         return datetime.fromisoformat(value.replace("Z", "+00:00"))
-
-    @staticmethod
-    def _map_timeframe(timeframe: str) -> str:
-        """Map timeframe string to Alpaca format."""
-        # Alpaca accepts formats like "1Min", "1Hour", "1Day"
-        unit = timeframe[-1]
-        value = timeframe[:-1] if len(timeframe) > 1 else "1"
-
-        unit_map = {"m": "Min", "h": "Hour", "d": "Day", "w": "Week"}
-        suffix = unit_map.get(unit)
-        return f"{value}{suffix}" if suffix else timeframe

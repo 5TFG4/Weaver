@@ -66,8 +66,6 @@ class TestAdapter(ExchangeAdapter):
         return []
     async def get_position(self, symbol):
         return None
-    async def get_bars(self, symbol, timeframe, start, end=None, limit=None):
-        return []
     async def get_latest_bar(self, symbol):
         return None
     async def get_latest_quote(self, symbol):
@@ -336,7 +334,6 @@ class Lazy(ExchangeAdapter):
     async def get_account(self): pass
     async def get_positions(self): return []
     async def get_position(self, symbol): return None
-    async def get_bars(self, symbol, timeframe, start, end=None, limit=None): return []
     async def get_latest_bar(self, symbol): return None
     async def get_latest_quote(self, symbol): return None
     async def get_latest_trade(self, symbol): return None
@@ -389,7 +386,6 @@ class ToDelete(ExchangeAdapter):
     async def get_account(self): pass
     async def get_positions(self): return []
     async def get_position(self, symbol): return None
-    async def get_bars(self, symbol, timeframe, start, end=None, limit=None): return []
     async def get_latest_bar(self, symbol): return None
     async def get_latest_quote(self, symbol): return None
     async def get_latest_trade(self, symbol): return None

@@ -44,12 +44,6 @@ def mock_stock_data_client() -> MagicMock:
     return MagicMock()
 
 
-@pytest.fixture
-def mock_crypto_data_client() -> MagicMock:
-    """Create mock CryptoHistoricalDataClient."""
-    return MagicMock()
-
-
 # =============================================================================
 # Connection State Tests
 # =============================================================================
@@ -121,26 +115,6 @@ class TestConnect:
 
             mock_stock.assert_called_once()
             assert adapter._stock_data_client is not None
-
-    async def test_connect_creates_crypto_data_client(
-        self,
-        adapter: AlpacaAdapter,
-    ) -> None:
-        """connect() should create CryptoHistoricalDataClient."""
-        with (
-            patch("src.veda.adapters.alpaca_adapter.TradingClient") as mock_trading,
-            patch("src.veda.adapters.alpaca_adapter.CryptoHistoricalDataClient") as mock_crypto,
-        ):
-            mock_client = MagicMock()
-            mock_account = MagicMock()
-            mock_account.status = "ACTIVE"
-            mock_client.get_account.return_value = mock_account
-            mock_trading.return_value = mock_client
-
-            await adapter.connect()
-
-            mock_crypto.assert_called_once()
-            assert adapter._crypto_data_client is not None
 
     async def test_connect_verifies_account_active(
         self,
@@ -278,29 +252,6 @@ class TestConnect:
             assert call_kwargs["api_key"] == "test-api-key"
             assert call_kwargs["secret_key"] == "test-api-secret"
 
-    async def test_connect_passes_credentials_to_crypto_data_client(
-        self,
-        adapter: AlpacaAdapter,
-    ) -> None:
-        """connect() should pass API key to CryptoHistoricalDataClient."""
-        with (
-            patch("src.veda.adapters.alpaca_adapter.TradingClient") as mock_trading,
-            patch("src.veda.adapters.alpaca_adapter.CryptoHistoricalDataClient") as mock_crypto,
-        ):
-            mock_client = MagicMock()
-            mock_account = MagicMock()
-            mock_account.status = "ACTIVE"
-            mock_client.get_account.return_value = mock_account
-            mock_trading.return_value = mock_client
-
-            await adapter.connect()
-
-            # Verify CryptoHistoricalDataClient was called with correct credentials
-            mock_crypto.assert_called_once()
-            call_kwargs = mock_crypto.call_args[1]
-            assert call_kwargs["api_key"] == "test-api-key"
-            assert call_kwargs["secret_key"] == "test-api-secret"
-
 
 # =============================================================================
 # Disconnect Tests
@@ -336,7 +287,6 @@ class TestDisconnect:
         with (
             patch("src.veda.adapters.alpaca_adapter.TradingClient") as mock_trading,
             patch("src.veda.adapters.alpaca_adapter.StockHistoricalDataClient"),
-            patch("src.veda.adapters.alpaca_adapter.CryptoHistoricalDataClient"),
         ):
             mock_client = MagicMock()
             mock_account = MagicMock()
@@ -348,7 +298,6 @@ class TestDisconnect:
             await adapter.disconnect()
 
             assert adapter._stock_data_client is None
-            assert adapter._crypto_data_client is None
 
     async def test_disconnect_sets_is_connected_false(
         self,

@@ -25,7 +25,6 @@ from src.events.types import OrderEvents
 from src.veda.interfaces import ExchangeAdapter
 from src.veda.models import (
     AccountInfo,
-    Bar,
     Fill,
     OrderIntent,
     OrderSide,
@@ -517,24 +516,6 @@ class VedaService:
         if cancelled:
             logger.info("run_id=%s: %d working order(s) cancelled", run_id, cancelled)
         return RunFlatten(run_id=run_id, close_requests=requested, refused=refused)
-
-    async def get_bars(
-        self,
-        *,
-        symbol: str,
-        timeframe: str,
-        start: datetime,
-        end: datetime | None = None,
-        limit: int | None = None,
-    ) -> list[Bar]:
-        """Get historical bars from the exchange adapter."""
-        return await self._adapter.get_bars(
-            symbol=symbol,
-            timeframe=timeframe,
-            start=start,
-            end=end,
-            limit=limit,
-        )
 
     async def reconcile_run_fills_once(self, run_id: str, after: datetime) -> datetime:
         """Persist new broker fills for a run and emit corresponding order events."""

@@ -6,20 +6,14 @@ REST endpoints for market data queries.
 
 from __future__ import annotations
 
-import logging
 from datetime import UTC, datetime, timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 
-from src.glados.dependencies import get_bar_repository, get_veda_service
+from src.glados.dependencies import get_bar_repository
 from src.glados.schemas import CandleListResponse, CandleResponse
-from src.veda import VedaService
-from src.veda.exceptions import SourceUnavailable
-from src.veda.models import Bar
 from src.walle.repositories.bar_repository import Bar as StoredBar
 from src.walle.repositories.bar_repository import BarRepository
-
-logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/v1/candles", tags=["candles"])
 
@@ -99,21 +93,6 @@ def _stored_bar_to_response(bar: StoredBar, timeframe: str) -> CandleResponse:
     )
 
 
-def _bar_to_response(bar: Bar, timeframe: str) -> CandleResponse:
-    """Convert Veda bar data to CandleResponse."""
-    return CandleResponse(
-        symbol=bar.symbol,
-        timeframe=timeframe,
-        timestamp=bar.timestamp,
-        open=str(bar.open),
-        high=str(bar.high),
-        low=str(bar.low),
-        close=str(bar.close),
-        volume=str(bar.volume),
-        trade_count=bar.trade_count,
-    )
-
-
 @router.get("", response_model=CandleListResponse)
 async def get_candles(
     symbol: str = Query(..., description="Trading symbol (e.g., BTC/USD)"),
@@ -121,53 +100,21 @@ async def get_candles(
     start: datetime | None = Query(default=None, description="Inclusive start time (UTC)"),
     end: datetime | None = Query(default=None, description="Inclusive end time (UTC)"),
     limit: int = Query(default=100, ge=1, le=1000),
-    veda_service: VedaService | None = Depends(get_veda_service),
     bar_repository: BarRepository | None = Depends(get_bar_repository),
 ) -> CandleListResponse:
     """
-    Get OHLCV candles.
+    Get OHLCV candles, answered from the bars already in the store.
 
-    Only real sources answer: ``VedaService`` when one is configured, otherwise the bars
-    already in the store.  With neither, the answer is 503 with the reason — P2-0 deleted
-    the mock generator that used to fill this gap, and F-9's rule (``SourceUnavailable``
-    above) says an unserviceable request must not be dressed up as data.
+    With no stored-bar repository wired the answer is 503 with the reason — P2-0 deleted
+    the mock generator that used to fill this gap, and F-9's rule says an unserviceable
+    request must not be dressed up as data.
+
+    There is deliberately no broker-sourced path here.  The route used to prefer
+    ``VedaService.get_bars`` whenever a broker was configured, and that call has never
+    answered (F-41), so the preference only ever 503'd while the bars sat in the table
+    below it (D-14: the branch was dead).  A live candle source returns as its own
+    increment with a named consumer, not as a preference inside this door.
     """
-    if veda_service is not None:
-        resolved_start, resolved_end = _resolve_bar_window(
-            timeframe=timeframe,
-            limit=limit,
-            start=start,
-            end=end,
-        )
-        try:
-            bars = await veda_service.get_bars(
-                symbol=symbol,
-                timeframe=timeframe,
-                start=resolved_start,
-                end=resolved_end,
-                limit=limit,
-            )
-        except SourceUnavailable as exc:
-            # F-9: the source could not answer, and that is not "no candles".  Before
-            # this the adapter handed back an empty list and the route served
-            # ``200 OK`` with ``items: []``, so no consumer could tell a dead data
-            # path from a symbol that simply did not trade.  The mock fallback is
-            # deliberately NOT used as a cover for a failed real source.
-            logger.warning("candles %s %s: source unavailable: %s", symbol, timeframe, exc)
-            raise HTTPException(
-                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                detail=f"Candle source unavailable for {symbol}: {exc}",
-            ) from exc
-        live_items = [_bar_to_response(bar, timeframe) for bar in bars]
-        return CandleListResponse(
-            symbol=symbol,
-            timeframe=timeframe,
-            items=live_items,
-            # max(), not items[-1]: the answer must state its own age correctly even if a
-            # source hands back rows in the other order.
-            newest_timestamp=(max(item.timestamp for item in live_items) if live_items else None),
-        )
-
     resolved_start, resolved_end = _resolve_bar_window(
         timeframe=timeframe,
         limit=limit,
@@ -178,8 +125,8 @@ async def get_candles(
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail=(
-                f"No candle source available for {symbol}: no live data source is configured "
-                "and no stored-bar repository is wired"
+                f"No candle source available for {symbol}: no stored-bar repository is wired, "
+                "and this door answers only from the store (F-41)"
             ),
         )
     effective_end = (
@@ -196,6 +143,7 @@ async def get_candles(
         symbol=symbol,
         timeframe=timeframe,
         items=stored_items,
-        # max() for the same reason as the live branch above.
+        # max(), not items[-1]: the answer must state its own age correctly even if the
+        # store hands rows back in the other order.
         newest_timestamp=(max(item.timestamp for item in stored_items) if stored_items else None),
     )

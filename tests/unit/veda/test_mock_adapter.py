@@ -6,7 +6,6 @@ TDD tests for MockExchangeAdapter - testing infrastructure for Veda.
 
 from __future__ import annotations
 
-from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
 import pytest
@@ -403,38 +402,6 @@ class TestMockAdapterAccount:
 
 class TestMockAdapterMarketData:
     """Tests for MockExchangeAdapter market data methods."""
-
-    @pytest.mark.asyncio
-    async def test_get_bars_returns_mock_data(self, mock_adapter: MockExchangeAdapter) -> None:
-        """get_bars should return mock OHLCV data."""
-        bars = await mock_adapter.get_bars(
-            symbol="BTC/USD",
-            timeframe="1m",
-            start=datetime.now(UTC) - timedelta(hours=1),
-        )
-        assert len(bars) > 0
-        assert all(isinstance(b, Bar) for b in bars)
-
-    @pytest.mark.asyncio
-    async def test_get_bars_respects_limit(self, mock_adapter: MockExchangeAdapter) -> None:
-        """get_bars should respect limit parameter."""
-        bars = await mock_adapter.get_bars(
-            symbol="BTC/USD",
-            timeframe="1m",
-            start=datetime.now(UTC) - timedelta(hours=1),
-            limit=5,
-        )
-        assert len(bars) <= 5
-
-    @pytest.mark.asyncio
-    async def test_get_bars_has_correct_symbol(self, mock_adapter: MockExchangeAdapter) -> None:
-        """Bars should have correct symbol."""
-        bars = await mock_adapter.get_bars(
-            symbol="ETH/USD",
-            timeframe="1m",
-            start=datetime.now(UTC) - timedelta(hours=1),
-        )
-        assert all(b.symbol == "ETH/USD" for b in bars)
 
     @pytest.mark.asyncio
     async def test_get_latest_bar_returns_bar(self, mock_adapter: MockExchangeAdapter) -> None:

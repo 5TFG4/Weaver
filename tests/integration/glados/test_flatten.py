@@ -268,17 +268,6 @@ class RecordingAdapter(ExchangeAdapter):
         self.calls.append("get_position")
         return next((p for p in self.positions if p.symbol == symbol), None)
 
-    async def get_bars(
-        self,
-        symbol: str,
-        timeframe: str,
-        start: datetime,
-        end: datetime | None = None,
-        limit: int | None = None,
-    ) -> list[ExchangeBar]:
-        self._not_on_this_path("get_bars")
-        return []
-
     async def get_latest_bar(self, symbol: str) -> ExchangeBar | None:
         self._not_on_this_path("get_latest_bar")
         return None
