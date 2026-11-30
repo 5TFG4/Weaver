@@ -501,6 +501,11 @@ class TestRouteToHandlerClosedLoop:
             run_id="run-123",
             payload={
                 "symbol": "BTC/USD",
+                # S1's contract change: the producer mints the idempotency key.  greta
+                # no longer invents one (its `or f"backtest-{uuid4()}"` fallback is
+                # deleted), so a payload without it is dropped and logged instead of
+                # becoming a phantom order — src/veda/veda_service.py:418 is the mirror.
+                "client_order_id": "3f2a6c1e-7b4d-5e9a-8c1b-2d0f4a6b8c10",
                 "side": "buy",
                 "qty": "1.0",
                 "order_type": "market",

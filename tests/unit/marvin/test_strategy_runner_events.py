@@ -5,6 +5,7 @@ TDD tests for M5-2: data.WindowReady event handling.
 """
 
 import asyncio
+import re
 from datetime import UTC, datetime
 from decimal import Decimal
 
@@ -174,6 +175,15 @@ class TestStrategyRunnerEventSubscription:
         assert len(place_requests) == 1
         assert place_requests[0].payload["side"] == "buy"
         assert place_requests[0].payload["symbol"] == "BTC/USD"
+
+        # The producer must carry the idempotency key the broker door requires.
+        # Asserting only side/symbol is half of why F-1 survived: the consumer
+        # (src/veda/veda_service.py:416-417) indexes client_order_id, and this
+        # test never looked at it (src/marvin/strategy_runner.py:226-238).
+        key = place_requests[0].payload["client_order_id"]
+        assert re.fullmatch(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", key), (
+            f"client_order_id {key!r} is not a 36-character uuid — veda_orders.client_order_id is String(36)"
+        )
 
     # -------------------------------------------------------------------------
     # Test 5: cleanup() unsubscribes from events

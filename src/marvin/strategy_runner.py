@@ -10,6 +10,7 @@ import logging
 from datetime import datetime
 from decimal import Decimal
 from typing import Any
+from uuid import NAMESPACE_URL, uuid5
 
 from dateutil.parser import isoparse
 
@@ -131,8 +132,8 @@ class StrategyRunner:
 
         actions = await self._strategy.on_tick(tick)
 
-        for action in actions:
-            await self._emit_action(action, tick=tick)
+        for index, action in enumerate(actions):
+            await self._emit_action(action, tick=tick, index=index)
 
     async def on_data_ready(self, envelope: Envelope) -> None:
         """
@@ -164,12 +165,12 @@ class StrategyRunner:
 
         actions = await self._strategy.on_data(data)
 
-        for action in actions:
+        for index, action in enumerate(actions):
             # No tick reaches this path, so _emit_fetch_window binds as_of to the tick
             # this runner is still working on (F-19).
-            await self._emit_action(action)
+            await self._emit_action(action, index=index)
 
-    async def _emit_action(self, action: StrategyAction, tick: Any = None) -> None:
+    async def _emit_action(self, action: StrategyAction, tick: Any = None, index: int = 0) -> None:
         """
         Emit event for a strategy action.
 
@@ -182,7 +183,7 @@ class StrategyRunner:
         elif action.type == ActionType.PLACE_ORDER:
             if action.symbol is None or action.side is None or action.qty is None:
                 raise ValueError("PLACE_ORDER action requires symbol, side, and qty")
-            await self._emit_place_request(action)
+            await self._emit_place_request(action, tick=tick, index=index)
         elif action.type == ActionType.STOP_RUN:
             await self._emit_stop_run()
 
@@ -212,7 +213,9 @@ class StrategyRunner:
         )
         await self._event_log.append(envelope)
 
-    async def _emit_place_request(self, action: StrategyAction) -> None:
+    async def _emit_place_request(
+        self, action: StrategyAction, tick: Any = None, index: int = 0
+    ) -> None:
         """
         Emit strategy.PlaceRequest event.
 
@@ -223,9 +226,24 @@ class StrategyRunner:
             Decimal values are serialized as strings to preserve precision.
             Consumers should use Decimal(str_value) to deserialize.
         """
+        # The idempotency key the broker door requires (src/veda/veda_service.py:416).
+        # The runner mints it, not the strategy: box 2 must not learn a broker exists.
+        # (run_id, timestamp, index, symbol) — symbol is load-bearing, because a
+        # multi-symbol strategy runs one on_data task per WindowReady (F-38) and
+        # index 0 of two symbols on one tick would otherwise mint one key and the
+        # second order would vanish into the dedup (order_manager.py:43,63).  A
+        # data-path order with no tick keys on the literal "no-tick": ruled at CP1
+        # to send rather than refuse, since the unticked state is unreachable in
+        # production (see tests/integration/veda/test_paper_order_end_to_end.py).
+        as_of = tick.ts if tick is not None and hasattr(tick, "ts") else self._current_tick_ts
+        seed = (
+            f"weaver:order:{self._run_id}:"
+            f"{as_of.isoformat() if as_of is not None else 'no-tick'}:{index}:{action.symbol}"
+        )
         envelope = Envelope(
             type="strategy.PlaceRequest",
             payload={
+                "client_order_id": str(uuid5(NAMESPACE_URL, seed)),
                 "symbol": action.symbol,
                 "side": action.side.value if action.side else None,
                 "qty": str(action.qty),

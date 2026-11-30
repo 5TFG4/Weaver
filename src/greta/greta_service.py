@@ -466,7 +466,8 @@ class GretaService:
         """Convert a routed order payload into an OrderIntent.
 
         Raises:
-            KeyError: payload is missing side / order_type / qty
+            KeyError: payload is missing side / order_type / qty /
+                client_order_id (S1 removed the invented fallback)
             ValueError: a field is not a known enum value or not a number
         """
         payload = envelope.payload
@@ -479,7 +480,10 @@ class GretaService:
 
         return OrderIntent(
             run_id=envelope.run_id or self._run_id,
-            client_order_id=payload.get("client_order_id") or f"backtest-{uuid4()}",
+            # No invented fallback: a producer that omits the key is dropped and
+            # logged below, the same way the live door handles it.  The uuid4 here
+            # is what kept F-1 invisible in the backtest.
+            client_order_id=payload["client_order_id"],
             symbol=payload.get("symbol", ""),
             side=side,
             order_type=order_type,

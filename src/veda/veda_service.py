@@ -10,6 +10,7 @@ Main entry point for Veda module. Orchestrates:
 
 from __future__ import annotations
 
+import logging
 from dataclasses import replace
 from datetime import datetime, timedelta
 from decimal import Decimal
@@ -38,6 +39,8 @@ from src.veda.persistence import OrderRepository
 from src.veda.position_tracker import PositionTracker
 from src.walle.models import FillRecord
 from src.walle.repositories.fill_repository import FillRepository
+
+logger = logging.getLogger(__name__)
 
 
 class VedaService:
@@ -412,9 +415,23 @@ class VedaService:
         Extracts OrderIntent from payload and delegates to place_order.
         """
         payload = envelope.payload
+        run_id = envelope.run_id
+        client_order_id = payload.get("client_order_id")
+        if not run_id or not client_order_id:
+            # A producer that forgets either key must be loud, not swallowed: the
+            # event log eats whatever raises from here (src/events/log.py:391-410).
+            logger.error(
+                "run_id=%s: dropping a PlaceRequest missing run_id or "
+                "client_order_id; no order was queued",
+                run_id,
+            )
+            return
         intent = OrderIntent(
-            run_id=payload["run_id"],
-            client_order_id=payload["client_order_id"],
+            # run_id comes off the envelope, which already carries it and preserves it
+            # across the routing hop (src/glados/services/domain_router.py:92).  A copy
+            # in the payload is a second place for that fact to drift.
+            run_id=run_id,
+            client_order_id=client_order_id,
             symbol=payload["symbol"],
             side=OrderSide(payload["side"]),
             order_type=OrderType(payload["order_type"]),
@@ -423,7 +440,10 @@ class VedaService:
             if payload.get("limit_price")
             else None,
             stop_price=Decimal(str(payload["stop_price"])) if payload.get("stop_price") else None,
-            time_in_force=TimeInForce(payload.get("time_in_force", "day")),
+            time_in_force=TimeInForce(payload.get("time_in_force", "gtc")),
+            # Crypto is what a run may trade (D-14) and GTC is what the paper lane
+            # proves works for it (tests/integration/veda/test_alpaca_paper.py:113,139,
+            # 168,194); "day" was never measured against a crypto symbol here.
         )
         await self.place_order(intent)
 

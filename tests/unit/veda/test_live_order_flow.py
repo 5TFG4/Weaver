@@ -634,15 +634,22 @@ class TestIdempotency:
 
 
 class TestHandlePlaceOrderDefaults:
-    """N-09: handle_place_order should default time_in_force to 'day'."""
+    """N-09: handle_place_order defaults time_in_force — crypto's default is GTC."""
 
-    async def test_time_in_force_defaults_to_day(
+    async def test_time_in_force_defaults_to_gtc(
         self,
         mock_adapter: MagicMock,
         mock_event_log: MagicMock,
         mock_repository: MagicMock,
     ) -> None:
-        """When payload omits time_in_force, it should default to 'day'."""
+        """When the payload omits time_in_force, the door defaults crypto to GTC.
+
+        S1 changed this default: crypto is what a run may trade (D-14) and GTC is
+        what the paper lane proves works for it
+        (tests/integration/veda/test_alpaca_paper.py:113,139,168,194); "day" was never
+        measured against a crypto symbol.  The HTTP API's own default stays "day" —
+        a caller can override that one, this one was invisible.
+        """
         from src.events.protocol import Envelope
         from src.veda.veda_service import VedaService
 
@@ -679,7 +686,7 @@ class TestHandlePlaceOrderDefaults:
         # Verify the OrderIntent passed to place_order had day TIF
         call_args = mock_adapter.submit_order.call_args
         submitted_intent = call_args.args[0]
-        assert submitted_intent.time_in_force == TimeInForce.DAY
+        assert submitted_intent.time_in_force == TimeInForce.GTC
 
 
 class TestSyncOrder:
