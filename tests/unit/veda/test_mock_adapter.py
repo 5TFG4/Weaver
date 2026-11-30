@@ -511,10 +511,10 @@ class TestMockAdapterFlatten:
     """The mock adapter must refuse to flatten, never report an account it does not hold."""
 
     @pytest.mark.asyncio
-    async def test_close_all_positions_refuses_with_a_reason(
+    async def test_close_position_refuses_with_a_reason(
         self, mock_adapter: MockExchangeAdapter
     ) -> None:
-        """``close_all_positions`` must raise ``NotImplementedError``, and say why.
+        """``close_position`` must raise ``NotImplementedError``, and say why.
 
         The method is being promoted onto the ``ExchangeAdapter`` ABC so a run stop can
         ask the broker to liquidate (``AlpacaAdapter`` has had it since
@@ -532,5 +532,7 @@ class TestMockAdapterFlatten:
         adapter refused and that a real venue is required, instead of debugging an empty
         error.
         """
+        # D-21: this is now the contract method (per symbol, sized by the caller); the account-wide
+        # liquidator left the contract so no production path can reach it.
         with pytest.raises(NotImplementedError, match=r"(?i)(position|flat|account)"):
-            await mock_adapter.close_all_positions()
+            await mock_adapter.close_position("BTC/USD", Decimal(1))

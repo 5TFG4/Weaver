@@ -4,7 +4,7 @@ VedaService - Live Trading Service
 Main entry point for Veda module. Orchestrates:
 - OrderManager for order lifecycle
 - OrderRepository for persistence
-- PositionTracker for position tracking
+- Per-run exit: cancel this run's orders, close this run's positions (D-21)
 - EventLog for event emission
 """
 
@@ -12,8 +12,9 @@ from __future__ import annotations
 
 import logging
 from dataclasses import replace
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from uuid import uuid4
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -32,15 +33,38 @@ from src.veda.models import (
     OrderStatus,
     OrderType,
     Position,
+    PositionCloseRequest,
+    RunFlatten,
     TimeInForce,
 )
 from src.veda.order_manager import OrderManager
 from src.veda.persistence import OrderRepository
-from src.veda.position_tracker import PositionTracker
 from src.walle.models import FillRecord
 from src.walle.repositories.fill_repository import FillRepository
 
+# A venue close this run asked for is marked in ``client_order_id``, not by an invented order type:
+# ``veda_order_to_order_state`` runs every stored row through ``OrderType(...)`` on read, and ``OrderType``
+# has four values. ``fl-`` plus a uuid4 hex is 35 characters, inside the ``String(36)`` column — a longer
+# prefix would be the kind of truncation that turns a marker into a guess.
+_CLOSE_PREFIX = "fl-"
+# Close requests that did not happen, and so do not reduce what the run may still ask to close.
+_CLOSE_DID_NOT_HAPPEN = frozenset(
+    {OrderStatus.REJECTED, OrderStatus.CANCELLED, OrderStatus.EXPIRED}
+)
+
 logger = logging.getLogger(__name__)
+
+# An order the venue can still fill.  A stop that leaves one of these alive leaves a run able to open a
+# position nobody manages, so a stopped run's own working orders come down even though nothing is closed.
+_WORKING_ORDER_STATUSES = frozenset(
+    {
+        OrderStatus.PENDING,
+        OrderStatus.SUBMITTING,
+        OrderStatus.SUBMITTED,
+        OrderStatus.ACCEPTED,
+        OrderStatus.PARTIALLY_FILLED,
+    }
+)
 
 
 class VedaService:
@@ -50,7 +74,7 @@ class VedaService:
     Orchestrates:
     - OrderManager for order lifecycle
     - OrderRepository for persistence
-    - PositionTracker for P&L tracking
+    - per-run exit: this run's own cancels and closes (D-21)
     - EventLog for event emission
 
     Usage:
@@ -88,7 +112,6 @@ class VedaService:
 
         # Internal components
         self._order_manager = OrderManager(adapter)
-        self._position_tracker = PositionTracker()
 
     # =========================================================================
     # Connection Management
@@ -307,14 +330,6 @@ class VedaService:
     # Position Operations
     # =========================================================================
 
-    def get_positions(self) -> list[Position]:
-        """Get all tracked positions."""
-        return self._position_tracker.get_all_positions()
-
-    def get_position(self, symbol: str) -> Position | None:
-        """Get position for a symbol."""
-        return self._position_tracker.get_position(symbol)
-
     # =========================================================================
     # Account Operations
     # =========================================================================
@@ -323,9 +338,185 @@ class VedaService:
         """Get account information from exchange."""
         return await self._adapter.get_account()
 
+    async def _record_close_request(
+        self,
+        run_id: str,
+        symbol: str,
+        side: OrderSide,
+        qty: Decimal,
+        venue_order_id: str,
+    ) -> None:
+        """Write the close down as the order it is, before anything else can ask for it again.
+
+        Status stays ``SUBMITTED`` with nothing filled: the venue accepted a request, it has not reported a
+        fill, and answering that with ``FILLED`` would be §6.1's forbidden shape — a money question settled
+        with a number nobody gave. Finding out the truth is F-12's job.
+        """
+        now = datetime.now(UTC)
+        await self._repository.save(
+            OrderState(
+                id=str(uuid4()),
+                client_order_id=f"{_CLOSE_PREFIX}{uuid4().hex}",
+                exchange_order_id=venue_order_id,
+                run_id=run_id,
+                symbol=symbol,
+                side=side,
+                # MARKET because a venue close executes at market; there is no close member of OrderType and
+                # inventing one would fail the enum conversion on the row's first read.
+                order_type=OrderType.MARKET,
+                qty=qty,
+                limit_price=None,
+                stop_price=None,
+                time_in_force=TimeInForce.GTC,
+                status=OrderStatus.SUBMITTED,
+                filled_qty=Decimal(0),
+                filled_avg_price=None,
+                created_at=now,
+                submitted_at=now,
+                filled_at=None,
+                cancelled_at=None,
+                reject_reason=None,
+                error_code=None,
+            )
+        )
+
     async def get_exchange_positions(self) -> list[Position]:
-        """Get the current open positions directly from the exchange."""
+        """Get the current open positions directly from the exchange.
+
+        The venue is the only source of "what is open" (§6.1): the local ``PositionTracker`` this used to
+        sit beside was never fed by the live path, and it is deleted rather than repaired (D-21).
+        """
         return await self._adapter.get_positions()
+
+    # ==================================================================
+    # Per-run exit (S3-b, D-21)
+    # ==================================================================
+
+    async def cancel_run_orders(self, run_id: str) -> int:
+        """Cancel **this run's own** working orders.  Cancelling is not liquidating.
+
+        Read from the persisted rows, not the in-memory book: an order this process no longer remembers still
+        has to come down, and when it cannot be cancelled the log names it — a stopped run with a live
+        limit order at the venue is the state this method exists to prevent.
+        """
+        cancelled = 0
+        for state in await self._repository.list_by_run_id(run_id):
+            if state.status not in _WORKING_ORDER_STATUSES:
+                continue
+            if await self.cancel_order(state.client_order_id):
+                cancelled += 1
+            else:
+                logger.warning(
+                    "run_id=%s: order %s (%s) is %s and was NOT cancelled — this process cannot reach it, "
+                    "so it may still fill into a position nothing manages",
+                    run_id,
+                    state.client_order_id,
+                    state.symbol,
+                    state.status.value,
+                )
+        return cancelled
+
+    async def flatten_run(self, run_id: str) -> RunFlatten:
+        """Close what this run opened, at this run's own size, and touch nothing else (§6.1, D-21).
+
+        Attribution is a derivation from rows that already exist — fills, joined to their order for the
+        symbol because ``fills.symbol`` is nullable by this file's own note — not a holdings table, a
+        ledger, or a tracker.  The venue closes it in one sized call.  Where the venue's position disagrees
+        with this run's net in **side**, this refuses: ``ClosePositionRequest`` carries a quantity and no
+        long/short selector, so "my share of an opposite-positioned symbol" cannot be expressed, and guessing
+        would liquidate the other run.  That case is the owner's chosen human error (D-20), met with a loud
+        refusal rather than a silent wrong number.
+        """
+        rows = await self._repository.list_by_run_id(run_id)
+        symbols_by_order = {state.id: state.symbol for state in rows}
+        close_rows = [s for s in rows if s.client_order_id.startswith(_CLOSE_PREFIX)]
+        close_order_ids = {s.id for s in close_rows}
+
+        net: dict[str, Decimal] = {}
+        if self._fill_repository is not None:
+            for record in await self._fill_repository.list_by_run_id(run_id):
+                # A fill belonging to one of this run's own close requests is that request's consequence,
+                # counted in the subtraction below and never twice: it must not both open and close.
+                if record.order_id in close_order_ids:
+                    continue
+                symbol = record.symbol or symbols_by_order.get(record.order_id)
+                if symbol is None:
+                    logger.warning(
+                        "run_id=%s: fill %s carries no symbol on itself or on its order; skipping it "
+                        "rather than guessing which symbol it belongs to",
+                        run_id,
+                        record.id,
+                    )
+                    continue
+                signed = -record.quantity if record.side == OrderSide.SELL else record.quantity
+                net[symbol] = net.get(symbol, Decimal(0)) + signed
+        else:
+            logger.warning(
+                "run_id=%s: no fill repository configured — nothing to close, only cancellations",
+                run_id,
+            )
+
+        # What this run already asked the venue to close is subtracted next. Working counts, not only
+        # filled: the venue accepting a request and reporting a fill are two different moments, and a second
+        # press inside that window must not take the next run's holding. That is the defect this subtraction
+        # exists for — fills alone were never enough, because fills do not change when a close is requested.
+        for state in close_rows:
+            if state.status in _CLOSE_DID_NOT_HAPPEN:
+                continue
+            sign = Decimal(-1) if state.side is OrderSide.SELL else Decimal(1)
+            net[state.symbol] = net.get(state.symbol, Decimal(0)) + sign * state.qty
+
+        requested: list[PositionCloseRequest] = []
+        refused: list[str] = []
+        for symbol, qty in sorted(net.items()):
+            if qty == 0:
+                # A symbol this run traded can net to zero — it bought and sold, or it already asked to
+                # close. Saying nothing would make the button look broken, and the honest sentence is that
+                # there is nothing to ask, not a silence the caller has to interpret.
+                message = (
+                    f"{symbol}: this run's recorded exposure is 0, so nothing was asked of the venue — "
+                    "a previous request or the run's own sells already account for it"
+                )
+                logger.info("run_id=%s: flatten found nothing to close — %s", run_id, message)
+                refused.append(message)
+                continue
+            position = await self._adapter.get_position(symbol)
+            if position is None:
+                message = (
+                    f"{symbol}: this run is holding {qty} but the venue reports no position in it — "
+                    "nothing to close, and nothing was closed"
+                )
+                logger.warning("run_id=%s: flatten refused — %s", run_id, message)
+                refused.append(message)
+                continue
+            if (qty > 0) != (position.qty > 0):
+                message = (
+                    f"{symbol}: this run is holding {qty} while the account's position is "
+                    f"{position.qty} — the venue cannot close a quantity and a direction together, so "
+                    "closing here would liquidate a run that was not asked about"
+                )
+                logger.warning("run_id=%s: flatten refused — %s", run_id, message)
+                refused.append(message)
+                continue
+            size = abs(qty)
+            side = OrderSide.SELL if qty > 0 else OrderSide.BUY
+            venue_order_id = await self._adapter.close_position(symbol, size)
+            # Written before anything else can ask: a close that lives only in the venue's memory is a close
+            # that the next press cannot see.
+            await self._record_close_request(run_id, symbol, side, size, venue_order_id)
+            requested.append(PositionCloseRequest(symbol=symbol, qty=size))
+            logger.info(
+                "run_id=%s: close requested for %s %s at the venue (venue order %s); fill not yet reported",
+                run_id,
+                size,
+                symbol,
+                venue_order_id,
+            )
+
+        cancelled = await self.cancel_run_orders(run_id)
+        if cancelled:
+            logger.info("run_id=%s: %d working order(s) cancelled", run_id, cancelled)
+        return RunFlatten(run_id=run_id, close_requests=requested, refused=refused)
 
     async def get_bars(
         self,
@@ -446,10 +637,6 @@ class VedaService:
             # 168,194); "day" was never measured against a crypto symbol here.
         )
         await self.place_order(intent)
-
-    async def flatten_all(self) -> None:
-        """One broker call: positions closed, orders cancelled."""
-        await self._adapter.close_all_positions()
 
     async def handle_cancel_order(self, envelope: Envelope) -> None:
         """Handle live.CancelOrder event."""

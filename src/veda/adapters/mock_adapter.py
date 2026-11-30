@@ -193,11 +193,11 @@ class MockExchangeAdapter(ExchangeAdapter):
             status=status,
         )
 
-    async def close_all_positions(self) -> None:
+    async def close_position(self, symbol: str, qty: Decimal) -> str:
         """Refuse: no account here, so any answer about positions would be invented."""
         raise NotImplementedError(
-            "MockExchangeAdapter has no account and no positions, so it cannot "
-            "close positions; refusing instead of reporting a flat account"
+            f"MockExchangeAdapter has no account and no positions, so it cannot close "
+            f"{qty} of {symbol}; refusing instead of reporting a flat account"
         )
 
     async def cancel_order(self, exchange_order_id: str) -> bool:

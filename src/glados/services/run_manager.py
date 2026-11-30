@@ -27,7 +27,11 @@ from src.events.types import RunEvents
 from src.glados.clock.backtest import BacktestClock
 from src.glados.clock.base import BaseClock, ClockTick
 from src.glados.clock.realtime import RealtimeClock
-from src.glados.exceptions import RunNotFoundError, RunNotStartableError
+from src.glados.exceptions import (
+    RunNotFlattenableError,
+    RunNotFoundError,
+    RunNotStartableError,
+)
 from src.glados.schemas import RunCreate, RunMode, RunStatus
 from src.glados.task_utils import drain_pending_tasks, spawn_tracked_task
 from src.greta.greta_service import GretaService
@@ -35,6 +39,7 @@ from src.greta.models import BacktestResult, FillSimulationConfig
 from src.marvin.strategy_loader import StrategyLoader
 from src.marvin.strategy_runner import StrategyRunner
 from src.veda.ingest import source_banner
+from src.veda.models import RunFlatten
 from src.walle.repositories.bar_repository import BarRepository
 from src.walle.repositories.result_repository import ResultRepository
 from src.walle.repositories.run_repository import RunRepository
@@ -808,16 +813,15 @@ class RunManager:
             if run is None:
                 raise RunNotFoundError(run_id)
 
-            # The clock goes down first, so no tick can place an order after the
-            # account has been flattened.
+            # The clock goes down first: no tick can place another order after this point.
             await self._cleanup_run_context(run_id)
 
-            # A backtest has no venue to flatten, and _cleanup_run_context is shared
-            # by every mode: this call sits after it, never inside it (trap-pin test).
-            # started_at/STOPPED are not decoration: a PENDING run placed nothing, so
-            # stopping it must not liquidate an account it never touched (two runs in
-            # one account: A's idle Stop button would flatten B).  An errored run still
-            # flattens — its open positions are the whole thing we are buying.
+            # Stop does not touch the account (D-21). It stops placing orders, takes the loop down, and
+            # cancels this run's own working orders — a limit order left alive at the venue fills later
+            # into a position nothing manages, the one thing a stop must not leave behind. Cancelling is
+            # not liquidating: no position is closed here, on any path. A backtest has no venue, so this
+            # stays after the shared _cleanup_run_context, never inside it (trap-pin test), and a
+            # PENDING run placed nothing so it is excluded by started_at.
             if (
                 run.mode != RunMode.BACKTEST
                 and self._veda_service is not None
@@ -825,17 +829,20 @@ class RunManager:
                 and run.status is not RunStatus.STOPPED
             ):
                 try:
-                    await self._veda_service.flatten_all()
+                    cancelled = await self._veda_service.cancel_run_orders(run.id)
                     logger.info(
-                        "run_id=%s: account flattened (positions closed, orders cancelled)", run_id
+                        "run_id=%s: stopped; %d of its own working order(s) cancelled, positions left "
+                        "open at the venue",
+                        run_id,
+                        cancelled,
                     )
                 except Exception:
                     # Loud, and the run still ends: the clock is down, so leaving the
                     # status at RUNNING would be the greater lie.  Retry policy is S5's.
                     logger.exception(
-                        "run_id=%s: FLATTEN FAILED — positions may still be open at "
-                        "the venue; the run is stopped and no further orders can be "
-                        "placed from it",
+                        "run_id=%s: CANCEL FAILED — working orders may still be live at the venue; the "
+                        "run is stopped and can place nothing more, but an unfilled order there can still "
+                        "fill",
                         run_id,
                     )
 
@@ -847,6 +854,25 @@ class RunManager:
                 await self._persist_run(run)
 
             return run
+
+    async def flatten(self, run_id: str) -> RunFlatten:
+        """Close what this run opened — the deliberate act, never a side effect of stopping (D-21).
+
+        Refused where the refusal belongs: a backtest holds no account and a run that never started placed
+        nothing, so flattening either would close positions belonging to someone else in the same account.
+        The work is ``VedaService.flatten_run``, which owns the adapter and the rows.
+        """
+        async with self._get_run_lock(run_id):
+            run = self._runs.get(run_id)
+            if run is None:
+                raise RunNotFoundError(run_id)
+            if run.mode is RunMode.BACKTEST:
+                raise RunNotFlattenableError(run_id, "a backtest holds no account")
+            if self._veda_service is None:
+                raise RunNotFlattenableError(run_id, "no broker is configured in this process")
+            if run.started_at is None:
+                raise RunNotFlattenableError(run_id, "the run never started, so it opened nothing")
+            return await self._veda_service.flatten_run(run_id)
 
     async def recover(self) -> int:
         """

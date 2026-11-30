@@ -9,7 +9,11 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 
 from src.glados.dependencies import get_result_repository, get_run_manager
-from src.glados.exceptions import RunNotFoundError, RunNotStartableError
+from src.glados.exceptions import (
+    RunNotFlattenableError,
+    RunNotFoundError,
+    RunNotStartableError,
+)
 from src.glados.schemas import (
     BacktestResultResponse,
     RunCreate,
@@ -19,6 +23,7 @@ from src.glados.schemas import (
 )
 from src.glados.services.run_manager import Run, RunManager
 from src.veda.ingest import source_banner
+from src.veda.models import RunFlatten
 from src.walle.repositories.result_repository import ResultRepository
 
 router = APIRouter(prefix="/api/v1/runs", tags=["runs"])
@@ -105,6 +110,31 @@ async def get_run(
             detail=f"Run not found: {run_id}",
         )
     return _run_to_response(run)
+
+
+@router.post(
+    "/{run_id}/flatten",
+    response_model=RunFlatten,
+    summary="Close the positions this run opened",
+    description=(
+        "A deliberate act, separate from stopping: closes **only** the symbols this run opened, at this "
+        "run's own size, and cancels its working orders. It changes no run status, so the response says "
+        "what closed and what was refused instead of pretending to return a run. Requires the key."
+    ),
+    tags=["runs"],
+)
+async def flatten_run(
+    run_id: str,
+    run_manager: RunManager = Depends(get_run_manager),
+) -> RunFlatten:
+    """Flatten one run's own holdings; ``RunManager.flatten`` says what is refused and why."""
+    try:
+        return await run_manager.flatten(run_id)
+    except RunNotFlattenableError as exc:
+        # Phone-readable: the UI puts this string in front of him verbatim, so it names the run and the reason.
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except RunNotFoundError:
+        raise HTTPException(status_code=404, detail=f"Run {run_id} not found") from None
 
 
 @router.post("/{run_id}/stop", response_model=RunResponse)

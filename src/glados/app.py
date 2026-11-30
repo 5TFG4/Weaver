@@ -296,7 +296,10 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         )
 
     liveness = Liveness(
-        run_manager=run_manager, bar_repository=bar_repository, refusals=app.state.refusals
+        run_manager=run_manager,
+        bar_repository=bar_repository,
+        refusals=app.state.refusals,
+        veda_service=veda_service,
     )
     app.state.liveness = liveness
     liveness_task = asyncio.create_task(_liveness_loop(liveness))
@@ -383,7 +386,9 @@ async def _liveness_loop(liveness: Liveness) -> None:
             logger.exception("liveness pass failed; the next pass is still scheduled")
 
 
-_MONEY_ROUTES: frozenset[str] = frozenset({"start", "stop"})
+# Flattening is a money route by construction: it closes real positions at a real venue, so the key is
+# required whatever `environment` says, and a refusal is counted like any other (D-21).
+_MONEY_ROUTES: frozenset[str] = frozenset({"start", "stop", "flatten"})
 
 
 def create_app(settings: WeaverConfig | None = None) -> FastAPI:

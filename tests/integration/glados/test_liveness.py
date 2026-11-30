@@ -275,3 +275,57 @@ async def test_the_dead_vocabulary_is_gone_and_the_live_one_survives() -> None:
         for member in members:
             want = expected[(cls_name, member)]
             assert getattr(cls, member) == want, f"{cls_name}.{member} must still say {want!r}"
+
+
+@pytest.mark.asyncio
+async def test_the_line_says_what_the_venue_holds_and_says_so_when_it_cannot(
+    serving_app_with_token: Any,
+) -> None:
+    """``positions=`` comes from the venue, and a missing answer is printed as missing (D-21).
+
+    The account outlives every run, so once Stop stops flattening, "positions with no run managing them"
+    becomes an ordinary state — and the one the rest of this line goes silent about, because the bar fields
+    name series that a *running* run declares. This is the whole compensation for that: one number, read
+    where his phone's account page reads it. Never a quiet ``0``: the local tracker that would have
+    answered ``0`` to everything is deleted, not repaired.
+    """
+    liveness = serving_app_with_token.state.liveness
+
+    # No credentials in this config, so there is no broker to ask: the line has to distinguish that from
+    # an account it has looked at and found flat.
+    assert liveness.veda_service is None, "this config unexpectedly carries a broker"
+    assert _field(await liveness.run_once(), "positions") == "unavailable", (
+        "with no broker configured the line may not report a count"
+    )
+
+    class _Venue:
+        def __init__(self, answer: Any) -> None:
+            self._answer = answer
+
+        async def get_exchange_positions(self) -> Any:
+            if isinstance(self._answer, Exception):
+                raise self._answer
+            return self._answer
+
+    liveness.veda_service = _Venue([_one_position(), _one_position("ETH/USD")])
+    assert _field(await liveness.run_once(), "positions") == "2", (
+        "two positions at the venue must read as two"
+    )
+
+    liveness.veda_service = _Venue(TimeoutError("venue unreachable"))
+    line = await liveness.run_once()
+    assert _field(line, "positions") == "failed", (
+        f"a venue that cannot be asked is reported as {line!r}: zero and silence are the two answers this "
+        "field exists not to give"
+    )
+
+
+def _one_position(symbol: str = "BTC/USD") -> Any:
+    """The smallest thing ``len()`` can count; only the venue's answer matters to the line."""
+
+    class _Position:
+        pass
+
+    position = _Position()
+    position.symbol = symbol
+    return position
