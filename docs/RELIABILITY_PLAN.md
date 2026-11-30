@@ -14,7 +14,7 @@
 > 262) and the header's length-chain was cut to the few lines below. Nothing was dropped: the deletions are
 > Budget now `wc -l` = **484 — 4 over the 480 declared 2026-11-29.** §7's delivered prose is cut to each phase's
 > rule plus its pinning test; §5's dated baselines and §1's closed rows stay, on the reviewer's 2026-11-30 call
-> that they are the provenance behind §6's money rules. D-18's row is the growth the arithmetic did not foresee.
+> that they are the provenance behind §6's money rules. D-18 and D-19 (the owner's rulings of 2026-11-30) are the growth the arithmetic did not foresee.
 ## 0. Locked Decisions
 
 | # | Decision | Given | Enforced by |
@@ -52,7 +52,8 @@ crypto client at `:212` is built and never used), so a broker-sourced crypto bar
 stay on Coinbase through S1–S4. It also makes `GET /api/v1/candles` a dead branch (§6). | Owner, 2026-11-30 |
 | D-16 | **Who picks and who closes.** The designated reviewer chooses the next increment and its boundary, `AGREE`s the written plan *before* code, checkpoints during the work, and signs the finished result. A PR may be opened without asking. **Merge is the owner's decision and is put to him only after that sign-off.** Under D-7's substitution the named bias travels with the substitute — over-engineering and over-defence is its known failure mode, the author's and the reviewer's too: additions need proof, deletions and factual corrections are taken. Names who holds D-5; changes nothing in D-5 or D-7. | Owner, 2026-11-30 | §7's phase entries; the PR→merge order |
 | D-17 | **`main` is protected, and it was not parked to S5 after all.** Required PR, enforced on administrators, force-push and branch deletion blocked, **zero required approvals so the owner is never locked out of his own repo**. The reviewer waived this until S5 (money control, not hygiene) and the owner overrode the waiver the same day S1 merged. Status read back from the API: `pr_required=true`, `enforce_admins=true`, `allow_deletions=false`. **Not tested**: that a direct push is actually refused — testing it means pushing at the protected branch. | Owner, 2026-11-30 (overriding the reviewer's waiver) | GitHub, not this repo's files — which is exactly why it is recorded here. **Residual, stated so nobody over-reads it**: zero required approvals plus an admin token means it stops accidents (direct push, force-push, deletion), not a determined holder of this repo's token — the money control at S5 remains the machine the agent cannot reach |
-| D-18 | **One `dev`, one `main`; `main` only ever receives merges from `dev`.** The owner's words 2026-11-30: "就一个main一个dev main只能从dev合 dev也不能直接编辑必须worktree pr进去。 dev没问题了不定期推进main作为稳定发布" — so `dev` is the daily line and `main` is a stable release, promotion is irregular and his, and **neither branch is edited directly**: work in a worktree, land by PR. He added "也可以有固定的cicd流程啥的" as a possibility, not a requirement, so nothing was built for it; what exists already runs on PRs into both. |
+| D-18 | **One `dev`, one `main`; `main` only ever receives merges from `dev`.** `dev` is the daily line and `main` is a stable release; promotion is irregular and his. **Neither branch is edited directly** — worktree, then PR. "也可以有固定的cicd流程啥的" was offered as a possibility, not a requirement, so nothing was built for it; what exists already runs on PRs into both. | Owner, 2026-11-30 (this session): "就一个main一个dev main只能从dev合 dev也不能直接编辑必须worktree pr进去。 dev没问题了不定期推进main作为稳定发布" | Branch protection read back from the API on both branches: `enforce_admins: true`, `allow_force_pushes: false`, `allow_deletions: false`, PR required with 0 approvals. Neither branch takes a direct push from anyone, admin token included. |
+| D-19 | **Deployment topology is undecided, so no design may assume co-location.** Two backend processes sharing one broker account is therefore not designed for, and it is not what S3-a's rail was built against — that rail is single-process by design, stated in `start()`'s docstring. | Owner, 2026-11-30 (this session), asked which machine runs the box and which branch it follows: "可能会放在一个机器上？也可能不会是一个机器？不好说 看情况" | **No new code may read a local file, a loopback address, or "the same host" as a control.** The open question has a named home so it does not rot: which branch a machine follows is settled at `main` promotion (D-18) and at S5, whose job is "runs where the agent cannot reach". |
 
 ## 1. Verified Defect Index
 
@@ -454,12 +455,11 @@ owner's act.
   that already existed (`scripts/ingest_bars.py` → `veda/ingest.ingest`), on a tick for the pairs run records
   declare; refusals are counted by the door that refused, and liveness is a log line, not a drip into every
   browser — 14 emitted-nowhere constants gone, `run.Heartbeat` among them (`test_liveness.py` is the proof).
-- **S3 — it can be limited.** First item: **refuse a second concurrent live/paper run** — five lines at
-  `run_manager.py:475-483`, which today checks only its own run while every run shares one broker account
-  (`glados/app.py:186-196`). **This is a rail until per-run budgets exist (§6), not the design's answer to
-  parallelism.** Then per-order, position and daily-loss limits and the hard stop at the door,
-  identical from every door, one risk function shared with the backtest. *(This item moves forward the day
-  S1/S1b are exercised with two runs.)*
+- **S3 — it can be limited.** **S3-a landed 2026-11-30: one live/paper run at a time**, refused at the door he presses
+  — 409 naming the run that holds the account: `run_manager.py:455` locked only its own run while every run shares one
+  `VedaService` (`app.py:186-196`). Backtests stay unlimited; the run already trading is untouched (`test_one_live_run.py`).
+  **A rail until per-run budgets exist (§6, D-15), not the answer to parallelism.** Next: per-order, position and
+  daily-loss limits and the hard stop, one risk function shared with the backtest; a kill switch is in neither, unbuilt.
 - **S4 — it can be believed.** One unattended paper day with orders and fills readable from rows that
   already exist, plus a replay; the same strategy making the same **decisions** in backtest and on paper.
   Acceptance includes the flatten rehearsed on paper.
