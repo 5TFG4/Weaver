@@ -5,9 +5,10 @@ Single source of truth for D4 (``RELIABILITY_PLAN.md`` §2 D4):
 * ``CANONICAL_SYMBOLS`` — the pairs this system can actually source.  It is what
   the strategy loader injects into ``config_schema`` (F-17), so it may not list
   anything the ingestion path cannot fill.
-* ``TIMEFRAME_SECONDS`` — the whitelist.  An unknown timeframe **raises**; the
-  live path's silent 1m fallback (``market_data_service.py:75-82``) stays where
-  it is and is not copied here.
+* ``TIMEFRAME_SECONDS`` — the whitelist.  An unknown timeframe **raises**.  The live
+  path used to answer an unknown timeframe as 1m (``market_data_service.py:75-82``,
+  pre-P2-0); P2-0 deleted that fallback, so the stored-bar reader raises too
+  (``clock/utils.parse_timeframe``) and nothing silently narrows the granularity now.
 * ``assert_bars_storeable`` — the three asserts that run before ``save_bars``.
   A bar that is tz-naive, misaligned to its timeframe, or still forming never
   reaches the table: greta looks bars up by exact key (``greta_service.py:229``),

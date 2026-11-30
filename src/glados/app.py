@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import logging
 import os
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Any
 
@@ -26,6 +26,11 @@ from src.glados.routes.orders import router as orders_router
 from src.glados.routes.runs import router as runs_router
 from src.glados.routes.sse import router as sse_router
 from src.glados.routes.strategies import router as strategies_router
+from src.glados.services.market_data_service import (
+    DEFAULT_LOOKBACK,
+    load_latest_window,
+    resolve_as_of,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -34,7 +39,7 @@ async def handle_live_fetch_window(
     envelope: Envelope,
     *,
     event_log: Any,
-    get_market_data_service: Callable[[], Any],
+    bar_repository: Any,
     run_manager: Any,
 ) -> None:
     """Answer a ``live.FetchWindow`` with a ``data.WindowReady``.
@@ -43,20 +48,23 @@ async def handle_live_fetch_window(
     lifespan subscribes this exact function, so the wiring under test is the wiring in
     production.
 
-    ``get_market_data_service`` is a getter, not a value, because the service is
-    replaced on ``app.state`` after startup when credentials arrive — reading it late
-    keeps this handler honest about which source it actually asked.
+    The source is the ``BarRepository`` built during startup, read again on every
+    request: edit a bar in the database and the next window changes.  P2-0 removed the
+    ``app.state.market_data_service`` mock this used to call — it drew an invented walk,
+    so a paper run traded numbers no exchange had quoted (F-6).
 
-    A source that cannot answer raises.  It must not come back as an empty window:
-    that is the same lie F-9 removed from the candles route, and here the exception is
-    left to propagate rather than being turned into a second error channel.
+    A window that cannot be served raises.  ``load_latest_window`` refuses an empty
+    store and one whose newest bar is 2×timeframe or more before ``as_of``, naming the
+    newest timestamp it found, and the exception is left to propagate rather than being
+    turned into a second error channel: answering with an empty window would be the
+    same lie F-9 removed from the candles route.
     """
     payload = envelope.payload
     symbol = payload.get("symbol")
     if not symbol:
         return
 
-    lookback = int(payload.get("lookback", 10))
+    lookback = int(payload.get("lookback", DEFAULT_LOOKBACK))
     timeframe = payload.get("timeframe")
 
     if timeframe is None and envelope.run_id is not None:
@@ -66,10 +74,12 @@ async def handle_live_fetch_window(
     if timeframe is None:
         timeframe = "1m"
 
-    candles = await get_market_data_service().get_candles(
+    bars = await load_latest_window(
+        bar_repository=bar_repository,
         symbol=symbol,
         timeframe=timeframe,
-        limit=lookback,
+        lookback=lookback,
+        as_of=resolve_as_of(payload.get("as_of")),
     )
 
     window_ready = Envelope(
@@ -82,14 +92,14 @@ async def handle_live_fetch_window(
             "symbol": symbol,
             "bars": [
                 {
-                    "timestamp": candle.timestamp.isoformat(),
-                    "open": str(candle.open),
-                    "high": str(candle.high),
-                    "low": str(candle.low),
-                    "close": str(candle.close),
-                    "volume": str(candle.volume),
+                    "timestamp": bar.timestamp.isoformat(),
+                    "open": str(bar.open),
+                    "high": str(bar.high),
+                    "low": str(bar.low),
+                    "close": str(bar.close),
+                    "volume": str(bar.volume),
                 }
-                for candle in candles
+                for bar in bars
             ],
             "lookback": lookback,
         },
@@ -118,11 +128,11 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     app.state.order_service = MockOrderService()
     logger.info("OrderService initialized")
 
-    # MarketDataService (mock, always available)
-    from src.glados.services.market_data_service import MockMarketDataService
-
-    app.state.market_data_service = MockMarketDataService()
-    logger.info("MarketDataService initialized")
+    # No market-data client here.  P2-0 (F-6) removed ``app.state.market_data_service``:
+    # it held an invented-candle generator, nothing ever replaced it, and the live path
+    # below called it unconditionally.  Market data now comes from the BarRepository
+    # created with the database further down, and a request that store cannot answer
+    # fails instead of being filled in.
 
     # SSEBroadcaster (always available)
     from src.glados.sse_broadcaster import SSEBroadcaster
@@ -274,27 +284,33 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         app.state.veda_place_order_subscription_id = veda_place_order_subscription_id
         logger.info("VedaService wired to live.PlaceOrder events")
 
-    # Wire live.FetchWindow to market data service and emit data.WindowReady
+    # Wire live.FetchWindow to the stored bars and emit data.WindowReady
     async def on_live_fetch_window(envelope: Envelope) -> None:
         await handle_live_fetch_window(
             envelope,
             event_log=event_log,
-            get_market_data_service=lambda: app.state.market_data_service,
+            bar_repository=bar_repository,
             run_manager=run_manager,
         )
+
+    stop_subscription_id = await run_manager.subscribe_stop_requests()
+    logger.info("run.StopRequested wired to RunManager.stop (it had no consumer at all)")
 
     live_fetch_window_subscription_id = await event_log.subscribe_filtered(
         event_types=["live.FetchWindow"],
         callback=on_live_fetch_window,
     )
     app.state.live_fetch_window_subscription_id = live_fetch_window_subscription_id
-    logger.info("MarketDataService wired to live.FetchWindow events")
+    logger.info("Stored bars (BarRepository) wired to live.FetchWindow events")
 
     yield
 
     # =========================================================================
     # Shutdown
     # =========================================================================
+
+    if stop_subscription_id:
+        await event_log.unsubscribe_by_id(stop_subscription_id)
 
     # Unsubscribe from EventLog
     if hasattr(app.state, "event_log_unsubscribe") and app.state.event_log_unsubscribe:
@@ -326,7 +342,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         and app.state.event_log is not None
     ):
         await app.state.event_log.unsubscribe_by_id(app.state.live_fetch_window_subscription_id)
-        logger.info("MarketDataService unsubscribed from EventLog")
+        logger.info("live.FetchWindow consumer unsubscribed from EventLog")
 
     # Disconnect VedaService (exchange adapter)
     veda_svc = getattr(app.state, "veda_service", None)
@@ -338,6 +354,10 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     if hasattr(app.state, "database") and app.state.database:
         await app.state.database.close()
         logger.info("Database closed")
+
+
+# Matched by suffix: the route is /api/v1/runs/{run_id}/{action}.
+_MONEY_ROUTES: frozenset[str] = frozenset({"start", "stop"})
 
 
 def create_app(settings: WeaverConfig | None = None) -> FastAPI:
@@ -388,15 +408,21 @@ def create_app(settings: WeaverConfig | None = None) -> FastAPI:
             return await call_next(request)
 
         security = settings.security
-        if not security.is_auth_required(settings.environment):
+        # Starting a run places orders; stopping one flattens the account.  These two
+        # are gated regardless of `environment` (config.py:205-209 gates the rest and
+        # is untouched).  One branch decides the door.
+        is_money_route = (
+            path.startswith("/api/v1/runs/") and path.rsplit("/", 1)[-1] in _MONEY_ROUTES
+        )
+        if not is_money_route and not security.is_auth_required(settings.environment):
             return await call_next(request)
 
         token = security.api_token
         if not token:
-            # Intentional: treat enabled-auth + missing token as server
-            # misconfiguration, not an authentication failure.
+            # Fail-closed either way: a money route is never open because its secret is
+            # absent.  503 for the money pair, 500 for the existing auth-on path.
             return JSONResponse(
-                status_code=500,
+                status_code=503 if is_money_route else 500,
                 content={
                     "detail": "Authentication is enabled but SECURITY_API_TOKEN is not configured",
                 },

@@ -42,6 +42,9 @@ done
 sed -i "s|^HOST_PORT_PROD=.*|HOST_PORT_PROD=48919|"       "$SMOKE_ENV"
 sed -i "s|^FRONTEND_PORT_PROD=.*|FRONTEND_PORT_PROD=43579|" "$SMOKE_ENV"
 sed -i "s|^POSTGRES_PORT_PROD=.*|POSTGRES_PORT_PROD=45432|" "$SMOKE_ENV"
+# example.env ships SECURITY_API_TOKEN empty, which would leave the money routes
+# fail-closed and this lane unable to say anything about the gate.  A smoke-only value:
+sed -i "s|^SECURITY_API_TOKEN=.*|SECURITY_API_TOKEN=smoke-not-a-real-secret|" "$SMOKE_ENV"
 
 # --- Build & start ---
 "${COMPOSE[@]}" config > /dev/null
@@ -86,4 +89,25 @@ wait_200() {
 
 wait_200 "API" "$API_URL"
 wait_200 "Frontend" "$FRONT_URL"
+
+# --- Does the injected key actually cross nginx? ---
+# stop on a run that does not exists: 404 means the request got past the gate, which it
+# can only do carrying the key the proxy injects (no key -> 401, no secret -> 503).  No
+# DB read, no broker call, no order.
+RUN_NOPE="/api/v1/runs/00000000-0000-0000-0000-000000000000/stop"
+API_BASE="${API_URL%/api/v1/healthz}"
+code="$(curl -sS -o /dev/null -w "%{http_code}" -X POST "${FRONT_URL%/}${RUN_NOPE}" 2>/dev/null || echo 000)"
+if [ "$code" != "404" ]; then
+    echo "SMOKE FAIL: stop through nginx returned $code, expected 404 — the proxy's "
+    echo "  X-API-Key did not reach the gate (401 = no key injected, 503 = no secret set)."
+    exit 1
+fi
+# Same request straight to the backend with nothing in its hands: the gate is the
+# backend's, not nginx's manners.
+code="$(curl -sS -o /dev/null -w "%{http_code}" -X POST "${API_BASE}${RUN_NOPE}" 2>/dev/null || echo 000)"
+if [ "$code" != "401" ]; then
+    echo "SMOKE FAIL: stop straight to the backend returned $code, expected 401 — the"
+    echo "  money routes are not gated where the money decision is made."
+    exit 1
+fi
 echo "SMOKE OK"

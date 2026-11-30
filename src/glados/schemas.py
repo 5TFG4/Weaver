@@ -287,7 +287,9 @@ class OrderCreate(BaseModel):
     """Request body for creating an order."""
 
     run_id: str = Field(..., min_length=1)
-    client_order_id: str = Field(..., min_length=1)
+    # String(36) in veda_orders (src/walle/models.py:124); failing here is the
+    # only way to fail before the broker accepts the order.
+    client_order_id: str = Field(..., min_length=1, max_length=36)
     symbol: str = Field(..., min_length=1)
     side: OrderSide
     order_type: OrderType
@@ -423,3 +425,8 @@ class CandleListResponse(BaseModel):
     symbol: str
     timeframe: str
     items: list[CandleResponse]
+    # How current this answer is. A range query over stored bars can legitimately return
+    # history — old data is a correct answer here, unlike a strategy's window request, which
+    # refuses stale bars (F-6/P2-0). Saying how old the newest bar is stops a caller from
+    # reading a stale range as current. None when there is nothing to date.
+    newest_timestamp: datetime | None = None

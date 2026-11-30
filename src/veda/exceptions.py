@@ -33,6 +33,23 @@ class SourceUnavailable(VedaError):
     pass
 
 
+class LiveTradingNotPermitted(VedaError):
+    """Live trading was configured in a process that has not opted in to it.
+
+    Raised by ``AlpacaAdapter.__init__`` when ``paper=False`` and ``WEAVER_ALLOW_LIVE``
+    is not ``"1"``. It is a distinct type so a caller can tell "live is not permitted
+    here" from a validation complaint about the credentials themselves.
+
+    **Limit, do not over-read it:** this is a choke point inside one process, not a
+    network boundary. It stops the one code path that builds a live client; it cannot
+    stop a process that makes its own request with the same keys. See the comment at
+    the check (`src/veda/adapters/alpaca_adapter.py`) and G-LIVE in
+    `docs/RELIABILITY_PLAN.md` §3 for where the real boundary is.
+    """
+
+    pass
+
+
 class RateLimitError(VedaError):
     """Exchange rate limit exceeded."""
 

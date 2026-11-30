@@ -12,12 +12,12 @@ from fastapi import Request
 from src.config import WeaverConfig
 from src.events.log import EventLog
 from src.glados.services.domain_router import DomainRouter
-from src.glados.services.market_data_service import MockMarketDataService
 from src.glados.services.order_service import MockOrderService
 from src.glados.services.run_manager import RunManager
 from src.glados.sse_broadcaster import SSEBroadcaster
 from src.marvin.strategy_loader import PluginStrategyLoader
 from src.veda import VedaService
+from src.walle.repositories.bar_repository import BarRepository
 from src.walle.repositories.fill_repository import FillRepository
 from src.walle.repositories.result_repository import ResultRepository
 
@@ -37,9 +37,9 @@ def get_order_service(request: Request) -> MockOrderService:
     return request.app.state.order_service  # type: ignore[no-any-return]
 
 
-def get_market_data_service(request: Request) -> MockMarketDataService:
-    """Get MarketDataService from app state."""
-    return request.app.state.market_data_service  # type: ignore[no-any-return]
+def get_bar_repository(request: Request) -> BarRepository | None:
+    """Get BarRepository from app state (may be None if no DB configured)."""
+    return getattr(request.app.state, "bar_repository", None)
 
 
 def get_broadcaster(request: Request) -> SSEBroadcaster:

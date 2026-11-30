@@ -24,7 +24,29 @@ class TestFillSimulationConfig:
     """Tests for FillSimulationConfig."""
 
     def test_default_values(self) -> None:
-        """Default config has reasonable values."""
+        """An unnamed cost is a *declared* zero, and the ledger's cash is 100000.
+
+        These zeros are the values a run gets when its config names no costs, and they were
+        always a legitimate default for a simulator.  What made them a lock is that
+        production had no way to ask for anything else: the single construction site passed
+        neither ``fill_config`` nor ``initial_cash`` (``run_manager.py:519-524`` before
+        P2-1), so a backtest could not have traded for money no matter what its config
+        claimed — free slippage, free commission, 100000 of principal nobody declared, and
+        the ``close``/``vwap``/``worst`` fill models unreachable.
+
+        They stay pinned here, deliberately unchanged: P2-1 kept the fallback values so a
+        stored run with no cost keys replays exactly as it did before, which is the property
+        G-DET re-verifies (``scratch/d0-baseline-20261128/p2b-gdet/``).  What changed is
+        that they are now overridable from ``run.config``, and the end-to-end proof of that —
+        non-zero costs reaching a fill, an equity curve, and a stored result — is in
+        ``tests/unit/glados/test_run_config_costs.py``, not here.
+
+        What turns this red: change any of the four defaults in ``greta/models.py:25,29-30``.
+        Honest scope, per the 2026-11-29 review: **this is a lock on the declared fallback, not
+        a G-COST gate item** — it cannot witness a cost rule, because it never constructs a
+        cost.  It stays because a stored run with no cost keys must replay at these numbers,
+        which is what G-DET re-verifies.
+        """
         config = FillSimulationConfig()
 
         assert config.slippage_bps == Decimal("0")

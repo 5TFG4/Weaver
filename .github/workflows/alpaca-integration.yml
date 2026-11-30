@@ -39,14 +39,23 @@ jobs:
         uses: actions/cache@v5
         with:
           path: ~/.cache/pip
-          key: pip-${{ hashFiles('docker/backend/requirements.txt', 'docker/backend/requirements.dev.txt') }}
+          # Key on the lock, because the install below reads the lock: keying on the
+          # unpinned files would let a stale cache shadow the pin (measured in D1).
+          key: pip-${{ hashFiles('docker/backend/requirements.lock.txt') }}
           restore-keys: pip-
 
+      # F-34: this step installed requirements.dev.txt, whose specs are ranges, so a
+      # passing run was not a reproducible one (F-29's class). The lock is the same
+      # one Backend CI installs from.
       - name: Install dependencies
-        run: pip install -r docker/backend/requirements.dev.txt
+        run: pip install -r docker/backend/requirements.lock.txt
 
+      # F-34: the lane used to call pytest directly, and with no paper secrets those
+      # tests skip at collection — 0 tests run, exit 0, a green that tested nothing.
+      # The script refuses that and exits non-zero; a check that cannot fail is not
+      # a check.
       - name: Run Alpaca integration tests
-        run: pytest tests/integration/veda/ -v --timeout=60
+        run: bash scripts/ci/alpaca-integration.sh
         env:
           ALPACA_PAPER_API_KEY: ${{ secrets.ALPACA_PAPER_API_KEY }}
           ALPACA_PAPER_API_SECRET: ${{ secrets.ALPACA_PAPER_API_SECRET }}

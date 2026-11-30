@@ -17,6 +17,7 @@ import asyncio
 import logging
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from decimal import Decimal, InvalidOperation
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
@@ -28,9 +29,9 @@ from src.glados.clock.base import BaseClock, ClockTick
 from src.glados.clock.realtime import RealtimeClock
 from src.glados.exceptions import RunNotFoundError, RunNotStartableError
 from src.glados.schemas import RunCreate, RunMode, RunStatus
-from src.glados.task_utils import drain_pending_tasks
+from src.glados.task_utils import drain_pending_tasks, spawn_tracked_task
 from src.greta.greta_service import GretaService
-from src.greta.models import BacktestResult
+from src.greta.models import BacktestResult, FillSimulationConfig
 from src.marvin.strategy_loader import StrategyLoader
 from src.marvin.strategy_runner import StrategyRunner
 from src.veda.ingest import source_banner
@@ -42,6 +43,68 @@ logger = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
     from src.veda import VedaService
+
+#: Keys the platform itself reads out of ``run.config`` — the whole list, so the refusal
+#: below can say what *is* accepted instead of only what is not.  Derived from what the
+#: code actually consumes: ``symbols``/``timeframe`` (runner + clock), ``backtest_start``/
+#: ``backtest_end`` (clock), ``data_source`` (banner), ``fill_reconcile_interval_seconds``
+#: (live reconcile), and P2-1's four cost keys.
+#:
+#: Adding a key here is a platform decision: it becomes a name the API accepts and nobody
+#: can refuse, so it should come with the code that reads it.
+RUN_CONFIG_KEYS: frozenset[str] = frozenset(
+    {
+        "symbols",
+        "timeframe",
+        "backtest_start",
+        "backtest_end",
+        "data_source",
+        "fill_reconcile_interval_seconds",
+        "initial_cash",
+        "slippage_bps",
+        "commission_bps",
+        "fill_at",
+    }
+)
+
+#: Declared-but-absent cost values.  These are the values ``FillSimulationConfig`` and
+#: ``GretaService`` already fall back to, so a run that names no costs behaves exactly as it
+#: did before P2-1 — G-DET depends on that.  The difference P2-1 makes is that zero is now
+#: an *explicit* default the caller could have overridden, rather than the only value the
+#: production path could ever reach.
+DEFAULT_INITIAL_CASH = Decimal("100000")
+DEFAULT_COST_BPS = Decimal("0")
+DEFAULT_FILL_AT = "open"
+
+
+def parse_run_costs(config: dict[str, Any]) -> tuple[FillSimulationConfig, Decimal]:
+    """Read the cost and principal knobs out of a run config.
+
+    They travel in the existing ``RunRecord.config`` JSONB: no column, no migration.  A
+    value that does not parse is a **refusal with the key named**, not a crash from inside
+    a running backtest — ``create`` calls this too, so the request that sent it is the
+    thing that fails.
+    """
+
+    def _decimal(key: str, default: Decimal) -> Decimal:
+        raw = config.get(key, default)
+        try:
+            return Decimal(str(raw))
+        except InvalidOperation as exc:
+            raise ValueError(f"config.{key} must be a number, got {raw!r}") from exc
+
+    slippage = _decimal("slippage_bps", DEFAULT_COST_BPS)
+    commission = _decimal("commission_bps", DEFAULT_COST_BPS)
+    initial_cash = _decimal("initial_cash", DEFAULT_INITIAL_CASH)
+    fill_at = str(config.get("fill_at", DEFAULT_FILL_AT))
+    return (
+        FillSimulationConfig(
+            slippage_bps=slippage,
+            commission_bps=commission,
+            fill_at=fill_at,
+        ),
+        initial_cash,
+    )
 
 
 @dataclass
@@ -117,6 +180,10 @@ class RunManager:
         self._run_contexts: dict[str, RunContext] = {}
         self._run_locks: dict[str, asyncio.Lock] = {}
         self._veda_service = veda_service
+        # Not a RunContext member: stop() tears that context down, and a task
+        # inside it cancels itself mid-flight (clock/base.py:94-105,
+        # run_manager.py:315-321).
+        self._stop_tasks: set[asyncio.Task[Any]] = set()
 
     def _get_run_lock(self, run_id: str) -> asyncio.Lock:
         """Get or create a per-run asyncio.Lock."""
@@ -273,6 +340,45 @@ class RunManager:
 
         self._run_locks.pop(run_id, None)
 
+    def _reject_unknown_config_keys(self, strategy_id: str, config: dict[str, Any]) -> None:
+        """Refuse a run config key nobody reads, naming the keys that would be accepted.
+
+        A key stored and silently ignored is the shape of defect this repo spent D0-D5
+        deleting: the operator believes they configured something.  The accepted set is
+        **run keys ∪ this strategy's own ``config_schema`` properties** — a fixed run-level
+        list would have refused ``fast_period`` and every other real strategy parameter,
+        because ``run.config`` is handed to the strategy verbatim
+        (:meth:`StrategyRunner.initialize` → ``strategy.initialize(config)``).
+
+        Stated limit, deliberate: a loader that produces no ``config_schema`` for this
+        strategy cannot know the strategy's half of the union, so the check is inert — the
+        same knowledge the JSON Schema validation next to it already needs, and being
+        silently stricter here would be the ``fast_period`` bug wearing a different hat.
+        ``PluginStrategyLoader`` (the production loader) answers for every strategy that
+        loads, so the gap is a harness shape; ``test_loader_without_a_schema_refuses_nothing``
+        keeps it written down rather than theoretical.
+        """
+        if self._strategy_loader is None:
+            return
+        meta = self._strategy_loader.get_meta(strategy_id)
+        schema = getattr(meta, "config_schema", None) if meta is not None else None
+        strategy_keys: set[str] = set()
+        if isinstance(schema, dict):
+            properties = schema.get("properties")
+            if isinstance(properties, dict):
+                strategy_keys = {str(key) for key in properties}
+        if not strategy_keys:
+            return
+
+        accepted = RUN_CONFIG_KEYS | strategy_keys
+        unknown = sorted(str(key) for key in config if key not in accepted)
+        if unknown:
+            raise ValueError(
+                f"unknown run config key(s): {', '.join(unknown)}. Accepted keys are the run "
+                f"keys plus those declared by strategy '{strategy_id}': "
+                f"{', '.join(sorted(accepted))}"
+            )
+
     async def create(self, request: RunCreate) -> Run:
         """
         Create a new run in PENDING status.
@@ -286,8 +392,14 @@ class RunManager:
             Created Run with generated ID
 
         Raises:
-            ValueError: If config fails JSON Schema validation
+            ValueError: If a config key is not accepted, or config fails JSON Schema
+                validation
         """
+        self._reject_unknown_config_keys(request.strategy_id, request.config)
+        # Cost values are parsed here as well as at construction, so a run that sent
+        # `slippage_bps="ten"` fails on the request instead of three ticks into a backtest.
+        parse_run_costs(request.config)
+
         if self._strategy_loader is not None:
             meta = self._strategy_loader.get_meta(request.strategy_id)
             if meta and meta.config_schema:
@@ -517,10 +629,18 @@ class RunManager:
         )
 
         # 2. Create per-run instances
+        #
+        # Costs and principal come from the run config (P2-1).  Until now this site passed
+        # neither `fill_config` nor `initial_cash`, so every backtest traded for free on
+        # 100000 of phantom cash and the simulator's close/vwap/worst branches were
+        # unreachable from production — wired out rather than unimplemented.
+        fill_config, initial_cash = parse_run_costs(run.config)
         greta = GretaService(
             run_id=run.id,
             bar_repository=self._bar_repository,
             event_log=self._event_log,
+            fill_config=fill_config,
+            initial_cash=initial_cash,
         )
         runner = StrategyRunner(
             strategy=strategy,
@@ -588,18 +708,38 @@ class RunManager:
                 logger.error("Backtest %s failed: %s", run.id, error_msg)
             else:
                 run.status = RunStatus.COMPLETED
-                # M13-1: Capture and persist result before cleanup
+                # Two stages, two labels.  P2-1 review item 3, 2026-11-29: finalize() used to
+                # sit inside the persistence try below, so a failed final flush was reported
+                # as "Result persistence failed: …" — F-24's shape one step on, a failure
+                # wearing a benign label.  "persistence" sends a reader to the database; the
+                # real complaint is that a decided trade is missing from the closing equity.
+                # Different failures, different messages, because they mean different things.
                 try:
-                    bt_result = greta.get_result()
-                    await self._persist_result(bt_result)
-                except Exception as persist_err:
+                    # D-12: land any fill still inside its deferral window before the final
+                    # equity is computed, so a trade decided on the last tick cannot vanish
+                    # from the run's closing number.
+                    await greta.finalize()
+                except Exception as finalize_err:
                     run.status = RunStatus.ERROR
-                    run.error = f"Result persistence failed: {persist_err}"
+                    run.error = f"Final fill flush failed: {finalize_err}"
                     logger.error(
-                        "Backtest %s result persistence failed: %s",
+                        "Backtest %s final fill flush failed: %s",
                         run.id,
-                        persist_err,
+                        finalize_err,
                     )
+                else:
+                    try:
+                        # M13-1: Capture and persist result before cleanup
+                        bt_result = greta.get_result()
+                        await self._persist_result(bt_result)
+                    except Exception as persist_err:
+                        run.status = RunStatus.ERROR
+                        run.error = f"Result persistence failed: {persist_err}"
+                        logger.error(
+                            "Backtest %s result persistence failed: %s",
+                            run.id,
+                            persist_err,
+                        )
         except Exception as exc:
             # Don't override STOPPED status if stop() was called concurrently
             if run.status != RunStatus.STOPPED:
@@ -617,6 +757,33 @@ class RunManager:
             await self._emit_event(RunEvents.ERROR, run)
         elif run.status == RunStatus.COMPLETED:
             await self._emit_event(RunEvents.COMPLETED, run)
+
+    async def subscribe_stop_requests(self) -> str:
+        """Consume run.StopRequested, which had no consumer at all before S1b.
+
+        The caller unsubscribes the returned id at shutdown.
+        """
+        if self._event_log is None:
+            logger.warning(
+                "No event log; run.StopRequested stays unconsumed and STOP_RUN does nothing"
+            )
+            return ""
+        return await self._event_log.subscribe_filtered(
+            event_types=[RunEvents.STOP_REQUESTED],
+            callback=self._on_stop_requested,
+        )
+
+    def _on_stop_requested(self, envelope: Envelope) -> None:
+        """Never inline: this callback runs inside the clock task that stop() cancels."""
+        if not envelope.run_id:
+            logger.error("run.StopRequested with no run_id; nothing was stopped")
+            return
+        spawn_tracked_task(
+            self.stop(envelope.run_id),
+            logger=logger,
+            context=f"run.StopRequested run_id={envelope.run_id}",
+            task_set=self._stop_tasks,
+        )
 
     async def stop(self, run_id: str) -> Run:
         """
@@ -641,8 +808,36 @@ class RunManager:
             if run is None:
                 raise RunNotFoundError(run_id)
 
-            # Cleanup per-run context
+            # The clock goes down first, so no tick can place an order after the
+            # account has been flattened.
             await self._cleanup_run_context(run_id)
+
+            # A backtest has no venue to flatten, and _cleanup_run_context is shared
+            # by every mode: this call sits after it, never inside it (trap-pin test).
+            # started_at/STOPPED are not decoration: a PENDING run placed nothing, so
+            # stopping it must not liquidate an account it never touched (two runs in
+            # one account: A's idle Stop button would flatten B).  An errored run still
+            # flattens — its open positions are the whole thing we are buying.
+            if (
+                run.mode != RunMode.BACKTEST
+                and self._veda_service is not None
+                and run.started_at is not None
+                and run.status is not RunStatus.STOPPED
+            ):
+                try:
+                    await self._veda_service.flatten_all()
+                    logger.info(
+                        "run_id=%s: account flattened (positions closed, orders cancelled)", run_id
+                    )
+                except Exception:
+                    # Loud, and the run still ends: the clock is down, so leaving the
+                    # status at RUNNING would be the greater lie.  Retry policy is S5's.
+                    logger.exception(
+                        "run_id=%s: FLATTEN FAILED — positions may still be open at "
+                        "the venue; the run is stopped and no further orders can be "
+                        "placed from it",
+                        run_id,
+                    )
 
             # Idempotent: if already stopped, just return
             if run.status != RunStatus.STOPPED:

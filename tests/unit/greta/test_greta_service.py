@@ -268,6 +268,9 @@ class TestGretaServiceBacktestPlaceOrderSubscription:
             run_id="run-123",
             payload={
                 "symbol": "BTC/USD",
+                # S1: the producer mints the idempotency key and greta no longer
+                # invents one, so a hand-built payload must carry it too.
+                "client_order_id": "9b8c7d6e-5f44-3a21-0fed-cba987654321",
                 "side": "buy",
                 "qty": "1.0",
                 "order_type": "market",
@@ -449,23 +452,92 @@ class TestGretaServiceAdvanceTo:
         assert len(indices) == 2, indices
         assert len(set(indices)) == 2, indices
 
-    async def test_limit_order_fills_when_price_reached(
-        self, service_with_bars: GretaService
-    ) -> None:
-        """Limit order fills when bar touches limit price."""
-        # Place limit buy below current market
+    async def test_limit_order_fills_when_price_reached(self) -> None:
+        """A limit that the bar reaches fills **one tick later than it is decided**, at its bound.
+
+        Converted twice over, and both conversions are hand-computed rather than recorded.
+
+        **D-12 (this is the one test on the existing suite the change turned red —**
+        ``assert 0 == 1``, ``len([])`` at the old line 467 **).**  ``bar.low`` is not knowable
+        at the open of the bar it belongs to, so a fill decided from it cannot be visible on
+        that tick; it lands at the start of the next ``advance_to``, before the strategy acts.
+
+        **F-35 (the zero-cost lock).**  With the costs at zero the old assertion — fill price
+        == the limit — could not tell the capped price from the uncapped one, so it proved
+        nothing about the rule it appeared to guard.  This service carries real costs::
+
+            slippage_bps=5, commission_bps=10, qty=1.0, limit=41900.00
+            bar 9:31 = open 42100.00 / high 42100.00 / low 41900.00 / close 42150.00
+            base (the limit, by ``_get_base_price``) = 41900.00
+            slippage charge = 41900.00 * 5/10000 = 20.95
+            uncapped fill   = 41900.00 + 20.95   = 41920.95   <- F-35: above the bound
+            capped fill     = min(41920.95, 41900.00) = 41900.00
+            commission      = 1.0 * 41900.00 * 10/10000 = 41.90
+            recorded slippage = |41900.00 - 41900.00| * 1.0 = 0   (the cap ate the charge)
+            cash            = 100000.00 - (41900.00 + 41.90) = 58058.10
+
+        If the cap is ever dropped this reads 41920.95 and the commission changes with it;
+        if the deferral is ever dropped the first assertion fires.
+        """
+        bars = [
+            make_bar(
+                timestamp=datetime(2024, 1, 1, 9, 30, tzinfo=UTC),
+                open_=Decimal("42000.00"),
+                close=Decimal("42050.00"),
+            ),
+            make_bar(
+                timestamp=datetime(2024, 1, 1, 9, 31, tzinfo=UTC),
+                open_=Decimal("42100.00"),
+                close=Decimal("42150.00"),
+            ),
+            make_bar(
+                timestamp=datetime(2024, 1, 1, 9, 32, tzinfo=UTC),
+                open_=Decimal("42200.00"),
+                close=Decimal("42300.00"),
+            ),
+        ]
+        mock_bar_repo = AsyncMock()
+        mock_bar_repo.get_bars = AsyncMock(return_value=bars)
+        mock_event_log = AsyncMock()
+        mock_event_log.append = AsyncMock()
+
+        service = GretaService(
+            run_id="run-123",
+            bar_repository=mock_bar_repo,
+            event_log=mock_event_log,
+            fill_config=FillSimulationConfig(
+                slippage_bps=Decimal("5"), commission_bps=Decimal("10")
+            ),
+        )
+        await service.initialize(
+            symbols=["BTC/USD"],
+            timeframe="1m",
+            start=datetime(2024, 1, 1, 9, 30, tzinfo=UTC),
+            end=datetime(2024, 1, 1, 9, 32, tzinfo=UTC),
+        )
+
         intent = make_order_intent(
             order_type=OrderType.LIMIT,
             side=OrderSide.BUY,
-            limit_price=Decimal("41900.00"),  # Below bar low
+            limit_price=Decimal("41900.00"),  # Equal to bar 9:31's low, so it is reached
         )
-        await service_with_bars.place_order(intent)
+        await service.place_order(intent)
 
-        # Bar has low=41900, so limit should fill
-        await service_with_bars.advance_to(datetime(2024, 1, 1, 9, 31, tzinfo=UTC))
+        # Tick 9:31 decides the fill from this bar's low — and keeps it to itself (D-12).
+        await service.advance_to(datetime(2024, 1, 1, 9, 31, tzinfo=UTC))
+        assert service.fills == []
+        assert list(service.pending_orders.values())[0].client_order_id == "order-456"
 
-        assert len(service_with_bars.fills) == 1
-        assert service_with_bars.fills[0].fill_price == Decimal("41900.00")
+        # Tick 9:32: the bar the decision used is final, so everything becomes visible.
+        await service.advance_to(datetime(2024, 1, 1, 9, 32, tzinfo=UTC))
+
+        assert len(service.fills) == 1
+        fill = service.fills[0]
+        assert fill.fill_price == Decimal("41900.00")  # capped, never 41920.95
+        assert fill.commission == Decimal("41.90")
+        assert fill.slippage == Decimal("0")
+        assert service._cash == Decimal("58058.10")
+        assert service.pending_orders == {}
 
     async def test_limit_order_stays_pending_when_not_reached(
         self, service_with_bars: GretaService
@@ -655,10 +727,53 @@ class TestGretaServiceStatsComputation:
         """
         Create a service with multiple trades for stats testing.
 
-        Scenario: 3 round-trip trades (buy+sell) across 6 bars.
-        Trade 1: Buy@100, Sell@110 → profit $10
-        Trade 2: Buy@105, Sell@95  → loss  $10
-        Trade 3: Buy@102, Sell@108 → profit $6
+        Scenario: 3 round-trip trades (buy+sell) across 6 bars, each qty 1, each side
+        charged: ``slippage_bps=10``, ``commission_bps=10``.
+
+        P2-1 put the costs on this fixture.  It previously ran on the zero-cost default,
+        which is what "locks zero cost" means concretely: with no charges the round trips
+        were the clean ``+10 / -10 / +6`` of the raw opens, so the win/loss classification
+        could never be shown to survive the money a real trade pays, and ``total_commission``
+        / ``total_slippage`` — fields a report prints — were asserted nowhere at all.
+
+        Hand-derived.  Every fill is a MARKET order at ``fill_at="open"`` on the tick it is
+        decided, so the base is that tick's open; ``slip = open * 10/10000``, added on a buy
+        and subtracted on a sell (unfavourable both ways), and
+        ``commission = 1 * fill_price * 10/10000``:
+
+        ======  ======  ======  =========  ===========  ==========
+        order   tick    open    slip       fill price   commission
+        ======  ======  ======  =========  ===========  ==========
+        buy-1   9:30    100     + 0.10     100.100      0.10010
+        sell-1  9:31    110     - 0.11     109.890      0.10989
+        buy-2   9:32    105     + 0.105    105.105      0.105105
+        sell-2  9:33    95      - 0.095     94.905      0.094905
+        buy-3   9:34    102     + 0.102    102.102      0.102102
+        sell-3  9:35    108     - 0.108    107.892      0.107892
+        ======  ======  ======  =========  ===========  ==========
+
+        ``_compute_trade_stats`` matches FIFO and charges **both** legs per unit, so
+        ``pnl = (sell - buy) * 1 - (buy_comm + sell_comm)``:
+
+        * trade 1: 109.890 - 100.100 = 9.790;   comms 0.10010 + 0.10989 = 0.20999 → **+9.58001**
+        * trade 2:  94.905 - 105.105 = -10.200;  comms 0.105105 + 0.094905 = 0.20001 → **-10.40001**
+        * trade 3: 107.892 - 102.102 = 5.790;    comms 0.102102 + 0.107892 = 0.209994 → **+5.580006**
+
+        Still 2 winners and 1 loser, which is the point: costs of this size shift every
+        number without flipping a verdict, so ``winning_trades == 2`` is now a claim that
+        survived being charged for it.  Sums for the tests to pin:
+        gross profit 15.160016, gross loss 10.40001, commissions 0.619994, slippage 0.62.
+
+        (Commissions add up slowly on purpose, and it is worth writing the running total out
+        because mine was wrong the first time and the *code* was not: 0.10010 + 0.10989 =
+        0.20999; + 0.105105 = 0.315095; + 0.094905 = 0.410000; + 0.102102 = 0.512102;
+        + 0.107892 = 0.619994.)
+
+        What turns this fixture's tests red: drop the ``FillSimulationConfig`` from the service
+        below (back to the zero-cost default) and every exact number after this point changes —
+        ``total_commission`` 0.619994 → 0, ``avg_win`` 7.580008 → 7.5, profit factor 1.4577 →
+        1.5; charge only one leg in ``_compute_trade_stats`` and the three pnls become
+        +9.68, -10.30, +5.68.  These are the G-COST "money ledger works" numbers, not a lock.
         """
         bar_repo = AsyncMock()
         event_log = AsyncMock()
@@ -715,6 +830,9 @@ class TestGretaServiceStatsComputation:
             run_id="run-stats",
             bar_repository=bar_repo,
             event_log=event_log,
+            fill_config=FillSimulationConfig(
+                slippage_bps=Decimal("10"), commission_bps=Decimal("10")
+            ),
             initial_cash=Decimal("10000"),
         )
         await service.initialize(
@@ -798,7 +916,16 @@ class TestGretaServiceStatsComputation:
         assert result.stats.max_drawdown_pct < Decimal("0")
 
     async def test_win_rate_computed(self, service_with_trades: GretaService) -> None:
-        """Win rate is computed from round-trip trades."""
+        """Win rate and the per-trade money, hand-derived with costs on (see the fixture).
+
+        The four loose assertions are the originals, kept; the exact ones below are the
+        conversion.  They were not writable while the fixture traded for free — with zero
+        charges ``avg_win`` was 7.5 and the commission total was identically zero, which
+        cannot distinguish a working money ledger from a missing one.
+
+        What turns this red: see the fixture's note — a zero-cost fixture, or a
+        ``_compute_trade_stats`` that stops charging both legs.
+        """
         result = service_with_trades.get_result()
         stats = result.stats
         # 2 winners out of 3 trades (buy-sell pairs)
@@ -807,12 +934,29 @@ class TestGretaServiceStatsComputation:
         assert stats.win_rate > Decimal("0")
         assert stats.win_rate <= Decimal("100")
 
+        # Round trips from the fixture's table: +9.58001, -10.40001, +5.580006.
+        assert stats.avg_win == Decimal("15.160016") / 2  # = 7.580008
+        assert stats.avg_loss == Decimal("10.40001")  # gross loss / 1 loser, stored positive
+        # The ledger's own cost totals — reported, and until now asserted nowhere.
+        assert stats.total_commission == Decimal("0.619994")
+        assert stats.total_slippage == Decimal("0.62")
+        # 2/3 of three round trips, as a percentage.
+        assert stats.win_rate.quantize(Decimal("0.0001")) == Decimal("66.6667")
+
     async def test_profit_factor_computed(self, service_with_trades: GretaService) -> None:
-        """Profit factor = gross profit / gross loss."""
+        """Profit factor = gross profit / gross loss = 15.160016 / 10.40001 = 1.4577.
+
+        What turns this red: a factor built from raw opens (15/10 = 1.5) instead of charged
+        pnls, or the fixture trading for free — both give a number this test refuses.
+        """
         result = service_with_trades.get_result()
         stats = result.stats
         assert stats.profit_factor is not None
         assert stats.profit_factor > Decimal("0")
+        # Both legs of every trade are charged, so a factor computed on raw opens (15/10 = 1.5)
+        # is not this number; the hand-derived quotient is 1.457692..., which is what quantize
+        # must return for the fixture's arithmetic to be the test's arithmetic.
+        assert stats.profit_factor.quantize(Decimal("0.0001")) == Decimal("1.4577")
 
 
 # =============================================================================
@@ -928,6 +1072,8 @@ class TestGretaServiceTaskSetWiring:
         envelope = MagicMock()
         envelope.payload = {
             "symbol": "BTC/USD",
+            # S1: the producer mints the key; greta no longer invents one.
+            "client_order_id": "6c1f0a2b-3d4e-5f60-7182-93a4b5c6d7e8",
             "side": "buy",
             "qty": "1.0",
             "order_type": "market",

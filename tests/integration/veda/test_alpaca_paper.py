@@ -6,7 +6,10 @@ the real Alpaca API. They require paper trading credentials.
 Safety constraints:
 - Uses crypto (BTC/USD) only — trades 24/7, no market hours dependency
 - Tiny quantities (0.001 BTC) to preserve paper account balance
-- Cleanup runs in fixture teardown (cancel orders + close positions)
+- Cleanup runs in fixture teardown: one `close_all_positions` call, which also
+  cancels open orders.  A cleanup failure fails the lane on purpose — the next run's tests
+  assume the account is what the last run left, and a green lane over a dirty account is
+  the F-1 anatomy this repo keeps paying for.
 
 Prerequisites:
     ALPACA_PAPER_API_KEY and ALPACA_PAPER_API_SECRET env vars must be set.
@@ -58,15 +61,12 @@ async def adapter(api_key: str, api_secret: str) -> AsyncGenerator[AlpacaAdapter
     a = AlpacaAdapter(api_key=api_key, api_secret=api_secret, paper=True)
     await a.connect()
     yield a  # type: ignore[misc]
-    # Cleanup: cancel open orders and close positions
-    try:
-        await a.cancel_all_orders()
-        # Small delay for cancellations to propagate
-        await asyncio.sleep(1)
-        await a.close_all_positions()
-        await asyncio.sleep(1)
-    except Exception:
-        pass  # Best-effort cleanup
+    # close_all_positions already passes cancel_orders=True: one call, and the venue
+    # decides what was open.  The deleted cancel_all_orders made this two calls, and
+    # the `except Exception: pass` below it turned that deletion into an AttributeError
+    # that skipped the flatten in silence while the lane reported 6 passed.
+    await a.close_all_positions()
+    await asyncio.sleep(1)
     await a.disconnect()
 
 

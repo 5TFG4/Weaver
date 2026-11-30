@@ -500,3 +500,37 @@ class TestMockAdapterConfiguration:
         assert result.success is False
         assert result.status == OrderStatus.REJECTED
         assert result.error_message == "Insufficient funds"
+
+
+# =============================================================================
+# Flatten Refusal Tests
+# =============================================================================
+
+
+class TestMockAdapterFlatten:
+    """The mock adapter must refuse to flatten, never report an account it does not hold."""
+
+    @pytest.mark.asyncio
+    async def test_close_all_positions_refuses_with_a_reason(
+        self, mock_adapter: MockExchangeAdapter
+    ) -> None:
+        """``close_all_positions`` must raise ``NotImplementedError``, and say why.
+
+        The method is being promoted onto the ``ExchangeAdapter`` ABC so a run stop can
+        ask the broker to liquidate (``AlpacaAdapter`` has had it since
+        ``src/veda/adapters/alpaca_adapter.py:622``; the ABC has no such name today, which
+        is why this case is red with ``AttributeError`` rather than green).  Promotion
+        means every implementation is asked, so every implementation must answer honestly:
+        ``MockExchangeAdapter`` holds no account at any venue, so the only truthful answer
+        is a refusal.  Returning quietly — or emptying ``_positions`` and calling that
+        flat — would be §6.1's forbidden shape: a money question answered with a fabricated
+        number, here a zero no broker ever owed.
+
+        The exception *type* is asserted, not just "it raised": a no-op body passes a
+        bare-``raises`` check while doing exactly the pretending this pins out.  The
+        message must carry the reason, so the next reader of the traceback learns which
+        adapter refused and that a real venue is required, instead of debugging an empty
+        error.
+        """
+        with pytest.raises(NotImplementedError, match=r"(?i)(position|flat|account)"):
+            await mock_adapter.close_all_positions()

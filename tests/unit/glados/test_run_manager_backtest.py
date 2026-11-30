@@ -6,7 +6,6 @@ Unit tests for backtest flow orchestration in RunManager.
 
 import asyncio
 import contextlib
-import inspect
 from datetime import UTC, datetime
 from typing import cast
 from unittest.mock import AsyncMock, MagicMock
@@ -18,7 +17,6 @@ from pydantic import ValidationError
 from src.glados.exceptions import RunNotStartableError
 from src.glados.schemas import RunCreate, RunMode, RunStatus
 from src.glados.services.run_manager import RunContext, RunManager
-from src.greta.greta_service import GretaService
 
 
 class TestRunContext:
@@ -1104,6 +1102,10 @@ class TestResultCapture:
         ledger computed.  Storage now holds the exact decimal as a string; the numeric
         wire contract belongs to the API boundary and is guarded there
         (tests/integration/test_equity_curve_precision.py, TestEquityCurveBoundary).
+
+        P2-1 added the declared principal (``initial_cash`` in the run config) for the same
+        reason the round trip needs a number to check against: see the comment at the
+        assertion below.
         """
         run = await manager_with_deps.create(
             RunCreate(
@@ -1114,6 +1116,7 @@ class TestResultCapture:
                     "timeframe": "1m",
                     "backtest_start": datetime(2024, 1, 1, 9, 30, tzinfo=UTC).isoformat(),
                     "backtest_end": datetime(2024, 1, 1, 9, 35, tzinfo=UTC).isoformat(),
+                    "initial_cash": "1234.56",
                 },
             )
         )
@@ -1126,12 +1129,21 @@ class TestResultCapture:
         assert isinstance(point["equity"], str), (
             f"stored equity should be an exact decimal string, got {type(point['equity'])}"
         )
-        # Round trip against a value derived, not recorded: this run has no bars and no
-        # fills, so every equity point is exactly the ledger's starting cash.  The default
-        # is read from GretaService's own signature (greta_service.py:60) rather than
-        # typed in, so the test cannot pass by agreeing with whatever the code printed.
-        expected = str(inspect.signature(GretaService.__init__).parameters["initial_cash"].default)
-        assert point["equity"] == expected, f"stored {point['equity']!r} != {expected!r}"
+        # Round trip against a value derived, not recorded.  This run has no bars and no
+        # fills, so every equity point is exactly the ledger's starting cash — and as of
+        # P2-1 that principal is something the run *declares*, so the expected string comes
+        # from the config this run sent, typed here by hand rather than read back out of
+        # ``GretaService.__init__``'s signature.
+        #
+        # The old line was ``expected = str(inspect.signature(GretaService.__init__)
+        # .parameters["initial_cash"].default)``, which is what locked the zero-cost world:
+        # the only principal production could ever trade was that parameter default, so the
+        # assertion compared the ledger against itself and stayed green no matter what the
+        # config said.  It would still be green today (the fallback is deliberately the same
+        # 100000, because G-DET depends on an unnamed cost staying zero) — which is exactly
+        # the kind of green that proves nothing.  This one goes red if run.config's
+        # ``initial_cash`` is ignored: the point would read 100000 against 1234.56 here.
+        assert point["equity"] == "1234.56", f"stored {point['equity']!r} != declared principal"
         # Long-digit preservation is asserted where a repeating value is actually written:
         # tests/integration/test_equity_curve_precision.py.
 

@@ -188,11 +188,11 @@ class TestHealthEndpointDatabaseReachable:
 class TestHealthzBoundary:
     """F-30's limit: the probe is the database and nothing else."""
 
-    @pytest.mark.parametrize("broker_attribute", ["veda_service", "market_data_service"])
+    @pytest.mark.parametrize("broker_attribute", ["veda_service", "bar_repository"])
     def test_broker_and_market_data_are_not_probed(
         self, client: TestClient, broker_attribute: str
     ) -> None:
-        """A dead broker or market-data client must not fail the compose healthcheck."""
+        """A dead broker or market-data source must not fail the compose healthcheck."""
         setattr(client.app.state, broker_attribute, object())
 
         response = client.get("/api/v1/healthz")
