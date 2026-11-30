@@ -260,6 +260,48 @@ async def test_a_second_flatten_press_closes_once(weaver: WeaverHarness) -> None
     )
 
 
+async def test_two_presses_on_one_run_do_not_close_another_runs_same_symbol_holding(
+    weaver: WeaverHarness,
+) -> None:
+    """The case the fake's own dishonesty used to hide: two runs, **one symbol**, presses on A twice.
+
+    ``RecordingAdapter`` used to delete the whole symbol on any close, whatever the quantity, so a flatten
+    that re-asked for the same size met "no position" and looked idempotent. The venue does not work that
+    way — it decrements. With A long 3 and B long 3 of the same symbol the account reports 6, and the
+    flatten derives A's net from fills alone (``flatten_run``'s own comment says the derivation is fills),
+    so nothing subtracts a close already requested: the second press asks for 3 again and the venue takes
+    B's holding.
+
+    Red by construction — the defect is in the derivation, not in the assertion. A press that closes what a
+    previous press of the same run already closed is not "flatten my own"; it is F-40 walking back in
+    through the door D-21 was built to close.
+    """
+    holder = await weaver.create_run(RunMode.PAPER, SilentStrategy())
+    other = await weaver.create_run(RunMode.PAPER, SilentStrategy())
+    await weaver.start(holder.id)
+    await weaver.start(other.id)
+    await _seed_a_fill(weaver, holder.id, SYMBOL_A, "buy", Decimal(3))
+    await _seed_a_fill(weaver, other.id, SYMBOL_A, "buy", Decimal(3))
+    weaver.adapter.positions = [_position(SYMBOL_A, Decimal(6))]  # one aggregated position, two owners
+
+    first = await _post_over_http(weaver, f"/api/v1/runs/{holder.id}/flatten")
+    second = await _post_over_http(weaver, f"/api/v1/runs/{holder.id}/flatten")
+
+    assert first.status_code == 200 and second.status_code == 200, (
+        f"the two presses returned {first.status_code} and {second.status_code}"
+    )
+    held = [pos.qty for pos in weaver.adapter.positions if pos.symbol == SYMBOL_A]
+    assert held and held[0] == Decimal(3), (
+        f"the account reports {held[0] if held else 'no position'} of {SYMBOL_A} after two presses on run "
+        f"{holder.id}, which holds 3: the second press closed the other run's 3 — the run nobody asked "
+        "about lost its position"
+    )
+    assert weaver.adapter.closes == [(SYMBOL_A, Decimal(3))], (
+        f"the venue was asked to close {weaver.adapter.closes}: this run's own net is 3, so one sized call "
+        "is the whole of what it may ask for"
+    )
+
+
 async def test_a_stop_cancels_its_own_order_and_closes_nothing(
     weaver: WeaverHarness,
     monkeypatch: pytest.MonkeyPatch,

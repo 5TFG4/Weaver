@@ -182,7 +182,20 @@ class RecordingAdapter(ExchangeAdapter):
         """The per-run exit door (D-21): recorded with its size, never dialed."""
         self.calls.append("close_position")
         self.closes.append((symbol, qty))
-        self.positions = [p for p in self.positions if p.symbol != symbol]
+        # Sized, not wholesale: the venue decrements a position by the quantity it was given and keeps the
+        # symbol alive while any of it remains. Deleting the whole symbol here is what let a flatten that
+        # re-asked for the same size look idempotent — the second press met "no position" instead of
+        # taking the next run's holding.
+        remaining: list[Position] = []
+        for held in self.positions:
+            if held.symbol != symbol:
+                remaining.append(held)
+                continue
+            left = held.qty - qty
+            if left == 0:
+                continue
+            remaining.append(_position(symbol, left))
+        self.positions = remaining
 
     async def close_all_positions(self) -> None:
         """Account-wide liquidation: recorded so a test can prove nothing reaches for it.
