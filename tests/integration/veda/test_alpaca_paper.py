@@ -209,3 +209,48 @@ class TestAlpacaPositions:
         btc_pos = next(p for p in positions if "BTC" in p.symbol)
         assert btc_pos.qty > 0
         assert btc_pos.avg_entry_price > 0
+
+    async def test_close_position_by_qty_is_the_shape_the_venue_accepts(
+        self, adapter: AlpacaAdapter
+    ) -> None:
+        """D-21's only exit route, executed against the venue: ``DELETE /positions/{symbol}`` with a qty.
+
+        Everything about *which* positions a run may close is verified against the recording adapter
+        (``tests/integration/glados/test_flatten_per_run.py``). What no fake can answer is whether our call
+        **shape** is the one Alpaca accepts — and since D-21 made this the only way any run leaves a
+        position, a wrong shape would fail silently at the moment of maximum need. Two orders, spent once
+        per push that touches ``src/veda/**``: open tiny, close by quantity, read it back.
+
+        The fixture's teardown flattens the account whatever this case leaves, so closing the whole reported
+        position here (which may include an earlier case's fill) is not what keeps the account clean.
+        """
+        client_order_id = f"weaver-qty-{uuid.uuid4().hex[:12]}"
+        intent = OrderIntent(
+            run_id="integration-test",
+            client_order_id=client_order_id,
+            symbol=SYMBOL,
+            side=OrderSide.BUY,
+            order_type=OrderType.MARKET,
+            qty=QTY,
+            limit_price=None,
+            stop_price=None,
+            time_in_force=TimeInForce.GTC,
+        )
+        result = await adapter.submit_order(intent)
+        assert result.success is True, f"could not open a position to close: {result}"
+
+        await asyncio.sleep(
+            3
+        )  # crypto market orders fill quickly; the position has to exist to be closed
+        positions = await adapter.get_positions()
+        btc = next((pos for pos in positions if "BTC" in pos.symbol), None)
+        assert btc is not None, f"no BTC position to close; the account reports {positions!r}"
+
+        await adapter.close_position(btc.symbol, btc.qty)
+
+        await asyncio.sleep(3)
+        after = await adapter.get_position(btc.symbol)
+        assert after is None or after.qty == 0, (
+            f"close_position({btc.symbol!r}, {btc.qty}) left {after!r}: either the request shape is wrong "
+            "or the venue did not act on the quantity — this is the only exit a run has (D-21)"
+        )
