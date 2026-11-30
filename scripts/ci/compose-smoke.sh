@@ -110,4 +110,21 @@ if [ "$code" != "401" ]; then
     echo "  money routes are not gated where the money decision is made."
     exit 1
 fi
+# --- The same gate on the flatten door (D-21) ---
+# Flatten closes real positions at a real venue, so it is gated by construction: the proxy has to carry the
+# key through to it, and the backend has to refuse a caller that arrives with nothing.
+FLATTEN_NOPE="/api/v1/runs/00000000-0000-0000-0000-000000000000/flatten"
+code="$(curl -sS -o /dev/null -w "%{http_code}" -X POST "${FRONT_URL%/}${FLATTEN_NOPE}")"
+if [ "$code" != "404" ]; then
+    echo "SMOKE FAIL: flatten through nginx returned $code, expected 404 — the proxy is not carrying"
+    echo "  X-API-Key to the new money route (401 = no key injected, 503 = no secret configured)."
+    exit 1
+fi
+code="$(curl -sS -o /dev/null -w "%{http_code}" -X POST "${API_BASE}${FLATTEN_NOPE}")"
+if [ "$code" != "401" ]; then
+    echo "SMOKE FAIL: flatten straight to the backend returned $code, expected 401 — closing positions"
+    echo "  is not gated where the money decision is made."
+    exit 1
+fi
+
 echo "SMOKE OK"

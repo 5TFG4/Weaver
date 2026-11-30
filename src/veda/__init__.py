@@ -44,7 +44,6 @@ from .models import (
 )
 from .order_manager import OrderManager
 from .persistence import OrderRepository, VedaOrder
-from .position_tracker import PositionTracker
 from .veda_service import VedaService, create_veda_service
 
 __all__ = [
@@ -61,7 +60,6 @@ __all__ = [
     "MockExchangeAdapter",
     # Managers
     "OrderManager",
-    "PositionTracker",
     # Persistence
     "OrderRepository",
     "VedaOrder",

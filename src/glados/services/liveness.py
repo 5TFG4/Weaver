@@ -63,6 +63,7 @@ class Liveness:
     bar_repository: BarRepository
     refusals: Refusals = field(default_factory=Refusals)
     source: Any = None  # a ``BarSource``; ``None`` builds the Coinbase one the script uses
+    veda_service: Any = None  # for ``positions=`` on the line; None says so rather than saying 0
 
     async def run_once(self) -> str:
         """The whole body, callable once by a test and forever by the task."""
@@ -94,6 +95,7 @@ class Liveness:
 
     async def _report(self, runs: list[Run]) -> str:
         parts = [f"liveness runs={len(runs)}", f"refusals={self.refusals.count}"]
+        parts.append(f"positions={await self._positions()}")
         if self.refusals.last_reason:
             parts.append(f"last_refusal={self.refusals.last_reason!r}")
         for symbol, timeframe in self._pairs(runs):
@@ -104,6 +106,23 @@ class Liveness:
             age = (datetime.now(UTC) - latest.timestamp).total_seconds()
             parts.append(f"{symbol}/{timeframe} bar_age_s={age:.0f}")
         return " ".join(parts)
+
+    async def _positions(self) -> str:
+        """How many positions the **venue** says are open, or why we cannot say (D-21).
+
+        Ask the venue, never a local copy: the ``PositionTracker`` that used to answer this was never fed by
+        the live path, so it answered "none" to everything and has been deleted. A run that has stopped, a
+        process that restarted, and a position opened by hand all leave positions the runs here do not know
+        about — which is exactly the state this field exists to make loud. A failure prints as a failure:
+        silence and zero are the two answers this increment refuses to give.
+        """
+        if self.veda_service is None:
+            return "unavailable"
+        try:
+            return str(len(await self.veda_service.get_exchange_positions()))
+        except Exception as exc:
+            logger.warning("liveness: positions could not be read: %s", exc)
+            return "failed"
 
     async def _refresh(self, pairs: list[tuple[str, str]]) -> None:
         if not pairs:

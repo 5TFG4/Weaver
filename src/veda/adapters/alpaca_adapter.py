@@ -35,6 +35,7 @@ try:
     )
     from alpaca.trading.client import TradingClient
     from alpaca.trading.requests import (
+        ClosePositionRequest,
         GetOrdersRequest,
         LimitOrderRequest,
         MarketOrderRequest,
@@ -614,8 +615,27 @@ class AlpacaAdapter(ExchangeAdapter):
     # Bulk Operations (for test cleanup and account management)
     # =========================================================================
 
+    async def close_position(self, symbol: str, qty: Decimal) -> None:
+        """Close ``qty`` of one symbol, in the venue's own call.
+
+        ``DELETE /positions/{symbol}`` with a quantity (`alpaca/trading/client.py:296`), so the venue sizes
+        the closing order and we never reimplement it as a fresh market order.  ``ClosePositionRequest``
+        carries ``qty`` or ``percentage`` and **no long/short selector**, which is why the caller compares
+        sides before asking (§6.1, D-21).
+        """
+        self._require_connection()
+        await asyncio.to_thread(
+            self._trading_client.close_position,
+            symbol,
+            ClosePositionRequest(qty=str(qty)),
+        )
+
     async def close_all_positions(self) -> None:
-        """Close all open positions (liquidate everything)."""
+        """Liquidate everything — **test cleanup only**.
+
+        Off ``ExchangeAdapter`` since D-21: production has no route to an account-wide liquidator.  The
+        paper lane's teardown uses this to leave the account flat, which is a fixture's business, not a run's.
+        """
         self._require_connection()
         await asyncio.to_thread(self._trading_client.close_all_positions, cancel_orders=True)
 

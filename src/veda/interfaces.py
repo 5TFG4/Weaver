@@ -126,11 +126,13 @@ class ExchangeAdapter(ABC):
         """
 
     @abstractmethod
-    async def close_all_positions(self) -> None:
-        """Flatten every position and cancel open orders, in one broker call.
+    async def close_position(self, symbol: str, qty: Decimal) -> None:
+        """Close one position, sized by the caller (§6.1, D-21).
 
-        No symbol, no side: the venue decides what is open.  An adapter that cannot
-        flatten must raise, never report a flat account (§6.1).
+        Per symbol, per size: the caller states how much of which symbol is its own, and the venue does the
+        closing.  There is no account-wide form of this on the contract — an exit route that can liquidate
+        a run it was not asked about is not a safety device.  An adapter that cannot close must raise, never
+        report a flat account.
         """
         ...
 

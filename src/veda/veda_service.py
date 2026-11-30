@@ -4,7 +4,7 @@ VedaService - Live Trading Service
 Main entry point for Veda module. Orchestrates:
 - OrderManager for order lifecycle
 - OrderRepository for persistence
-- PositionTracker for position tracking
+- Per-run exit: cancel this run's orders, close this run's positions (D-21)
 - EventLog for event emission
 """
 
@@ -32,15 +32,28 @@ from src.veda.models import (
     OrderStatus,
     OrderType,
     Position,
+    PositionClose,
+    RunFlatten,
     TimeInForce,
 )
 from src.veda.order_manager import OrderManager
 from src.veda.persistence import OrderRepository
-from src.veda.position_tracker import PositionTracker
 from src.walle.models import FillRecord
 from src.walle.repositories.fill_repository import FillRepository
 
 logger = logging.getLogger(__name__)
+
+# An order the venue can still fill.  A stop that leaves one of these alive leaves a run able to open a
+# position nobody manages, so a stopped run's own working orders come down even though nothing is closed.
+_WORKING_ORDER_STATUSES = frozenset(
+    {
+        OrderStatus.PENDING,
+        OrderStatus.SUBMITTING,
+        OrderStatus.SUBMITTED,
+        OrderStatus.ACCEPTED,
+        OrderStatus.PARTIALLY_FILLED,
+    }
+)
 
 
 class VedaService:
@@ -50,7 +63,7 @@ class VedaService:
     Orchestrates:
     - OrderManager for order lifecycle
     - OrderRepository for persistence
-    - PositionTracker for P&L tracking
+    - per-run exit: this run's own cancels and closes (D-21)
     - EventLog for event emission
 
     Usage:
@@ -88,7 +101,6 @@ class VedaService:
 
         # Internal components
         self._order_manager = OrderManager(adapter)
-        self._position_tracker = PositionTracker()
 
     # =========================================================================
     # Connection Management
@@ -307,14 +319,6 @@ class VedaService:
     # Position Operations
     # =========================================================================
 
-    def get_positions(self) -> list[Position]:
-        """Get all tracked positions."""
-        return self._position_tracker.get_all_positions()
-
-    def get_position(self, symbol: str) -> Position | None:
-        """Get position for a symbol."""
-        return self._position_tracker.get_position(symbol)
-
     # =========================================================================
     # Account Operations
     # =========================================================================
@@ -324,8 +328,103 @@ class VedaService:
         return await self._adapter.get_account()
 
     async def get_exchange_positions(self) -> list[Position]:
-        """Get the current open positions directly from the exchange."""
+        """Get the current open positions directly from the exchange.
+
+        The venue is the only source of "what is open" (§6.1): the local ``PositionTracker`` this used to
+        sit beside was never fed by the live path, and it is deleted rather than repaired (D-21).
+        """
         return await self._adapter.get_positions()
+
+    # ==================================================================
+    # Per-run exit (S3-b, D-21)
+    # ==================================================================
+
+    async def cancel_run_orders(self, run_id: str) -> int:
+        """Cancel **this run's own** working orders.  Cancelling is not liquidating.
+
+        Read from the persisted rows, not the in-memory book: an order this process no longer remembers still
+        has to come down, and when it cannot be cancelled the log names it — a stopped run with a live
+        limit order at the venue is the state this method exists to prevent.
+        """
+        cancelled = 0
+        for state in await self._repository.list_by_run_id(run_id):
+            if state.status not in _WORKING_ORDER_STATUSES:
+                continue
+            if await self.cancel_order(state.client_order_id):
+                cancelled += 1
+            else:
+                logger.warning(
+                    "run_id=%s: order %s (%s) is %s and was NOT cancelled — this process cannot reach it, "
+                    "so it may still fill into a position nothing manages",
+                    run_id,
+                    state.client_order_id,
+                    state.symbol,
+                    state.status.value,
+                )
+        return cancelled
+
+    async def flatten_run(self, run_id: str) -> RunFlatten:
+        """Close what this run opened, at this run's own size, and touch nothing else (§6.1, D-21).
+
+        Attribution is a derivation from rows that already exist — fills, joined to their order for the
+        symbol because ``fills.symbol`` is nullable by this file's own note — not a holdings table, a
+        ledger, or a tracker.  The venue closes it in one sized call.  Where the venue's position disagrees
+        with this run's net in **side**, this refuses: ``ClosePositionRequest`` carries a quantity and no
+        long/short selector, so "my share of an opposite-positioned symbol" cannot be expressed, and guessing
+        would liquidate the other run.  That case is the owner's chosen human error (D-20), met with a loud
+        refusal rather than a silent wrong number.
+        """
+        symbols_by_order = {
+            state.id: state.symbol for state in await self._repository.list_by_run_id(run_id)
+        }
+
+        net: dict[str, Decimal] = {}
+        if self._fill_repository is not None:
+            for record in await self._fill_repository.list_by_run_id(run_id):
+                symbol = record.symbol or symbols_by_order.get(record.order_id)
+                if symbol is None:
+                    logger.warning(
+                        "run_id=%s: fill %s carries no symbol on itself or on its order; skipped",
+                        run_id,
+                        record.id,
+                    )
+                    continue
+                signed = -record.quantity if record.side == OrderSide.SELL else record.quantity
+                net[symbol] = net.get(symbol, Decimal(0)) + signed
+        else:
+            logger.warning(
+                "run_id=%s: no fill repository configured — nothing to close, only cancelling",
+                run_id,
+            )
+
+        closed: list[PositionClose] = []
+        refused: list[str] = []
+        for symbol, qty in sorted(net.items()):
+            if qty == 0:
+                continue
+            position = await self._adapter.get_position(symbol)
+            if position is None:
+                message = f"{symbol}: this run is holding {qty} but the venue reports no position"
+                logger.warning("run_id=%s: flatten refused — %s", run_id, message)
+                refused.append(message)
+                continue
+            if (qty > 0) != (position.qty > 0):
+                message = (
+                    f"{symbol}: this run is holding {qty} while the account's position is {position.qty}; "
+                    "closing here would liquidate a run that was not asked about"
+                )
+                logger.warning("run_id=%s: flatten refused — %s", run_id, message)
+                refused.append(message)
+                continue
+            size = abs(qty)
+            await self._adapter.close_position(symbol, size)
+            closed.append(PositionClose(symbol=symbol, qty=size))
+            logger.info("run_id=%s: closed %s %s at the venue", run_id, size, symbol)
+
+        cancelled = await self.cancel_run_orders(run_id)
+        if cancelled:
+            logger.info("run_id=%s: %d working order(s) cancelled", run_id, cancelled)
+        return RunFlatten(run_id=run_id, closed=closed, refused=refused)
 
     async def get_bars(
         self,
@@ -446,10 +545,6 @@ class VedaService:
             # 168,194); "day" was never measured against a crypto symbol here.
         )
         await self.place_order(intent)
-
-    async def flatten_all(self) -> None:
-        """One broker call: positions closed, orders cancelled."""
-        await self._adapter.close_all_positions()
 
     async def handle_cancel_order(self, envelope: Envelope) -> None:
         """Handle live.CancelOrder event."""

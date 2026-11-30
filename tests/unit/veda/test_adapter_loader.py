@@ -52,7 +52,7 @@ class TestAdapter(ExchangeAdapter):
         pass
     async def get_order(self, order_id):
         pass
-    async def close_all_positions(self) -> None:
+    async def close_position(self, symbol, qty):
         """Implemented so the class is instantiable; the ABC gained it in S1b."""
         return None
 

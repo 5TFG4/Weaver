@@ -111,6 +111,7 @@ class RecordingAdapter(ExchangeAdapter):
     def __init__(self) -> None:
         self.submitted: list[OrderIntent] = []
         self.flatten_calls = 0
+        self.close_calls: list[tuple[str, Decimal]] = []
         self.accepted_ids: list[str] = []
         self._connected = False
 
@@ -142,6 +143,10 @@ class RecordingAdapter(ExchangeAdapter):
             "installed too late (a real AlpacaAdapter would have dialed here) or this "
             "gate grew a dependency it should not have."
         )
+
+    async def close_position(self, symbol: str, qty: Decimal) -> None:
+        """Recorded, never simulated: no case in this file closes a position (D-21)."""
+        self.close_calls.append((symbol, qty))
 
     async def close_all_positions(self) -> None:
         """Recorded, not simulated: the S1 gate is about the order path, and a flatten

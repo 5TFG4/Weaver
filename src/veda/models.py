@@ -228,3 +228,24 @@ class Trade:
     price: Decimal
     size: Decimal
     exchange: str
+
+
+@dataclass(frozen=True)
+class PositionClose:
+    """One position this run closed, at the size the run actually holds."""
+
+    symbol: str
+    qty: Decimal
+
+
+@dataclass(frozen=True)
+class RunFlatten:
+    """What a deliberate flatten did, in the words a caller can show a human.
+
+    Closing changes no run status, so the answer cannot be "here is the run": it has to say what closed and
+    what was refused, or the press of a button looks like nothing happened (§6.1, D-21).
+    """
+
+    run_id: str
+    closed: list[PositionClose]
+    refused: list[str]

@@ -57,6 +57,7 @@ from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 from typing import Any
 from uuid import uuid4
 
@@ -81,12 +82,31 @@ from src.veda.models import (
     OrderIntent,
     OrderStatus,
     Position,
+    PositionSide,
     Quote,
     Trade,
 )
 from src.veda.models import (
     Bar as ExchangeBar,
 )
+
+
+def _position(symbol: str, qty: Decimal) -> Position:
+    """A venue position, filled in only as far as the flatten logic reads.
+
+    Per-symbol exit reads ``qty`` and ``side``; the price fields are carried so the type is honest, and a
+    flatten that starts sizing off ``market_value`` would be sizing off a number this file invented.
+    """
+    return Position(
+        symbol=symbol,
+        qty=qty,
+        side=PositionSide.LONG if qty > 0 else PositionSide.SHORT,
+        avg_entry_price=Decimal("100"),
+        market_value=Decimal("100") * qty,
+        unrealized_pnl=Decimal(0),
+        unrealized_pnl_percent=Decimal(0),
+    )
+
 
 SYMBOL = "BTC/USD"
 TIMEFRAME = "1m"
@@ -127,7 +147,11 @@ class RecordingAdapter(ExchangeAdapter):
         self.calls: list[str] = []
         self.submitted: list[OrderIntent] = []
         self.flattens: list[str] = []
+        self.closes: list[tuple[str, Decimal]] = []
+        # What the venue is pretending to hold. A flatten test sets this; a stop test proves it is untouched.
+        self.positions: list[Position] = []
         self.accepted_ids: list[str] = []
+        self.cancelled: list[str] = []
         self._connected = False
 
     async def connect(self) -> None:
@@ -154,10 +178,21 @@ class RecordingAdapter(ExchangeAdapter):
             status=OrderStatus.ACCEPTED,
         )
 
+    async def close_position(self, symbol: str, qty: Decimal) -> None:
+        """The per-run exit door (D-21): recorded with its size, never dialed."""
+        self.calls.append("close_position")
+        self.closes.append((symbol, qty))
+        self.positions = [p for p in self.positions if p.symbol != symbol]
+
     async def close_all_positions(self) -> None:
-        """The flatten door: recorded, never dialed."""
+        """Account-wide liquidation: recorded so a test can prove nothing reaches for it.
+
+        Off the contract since D-21, so production cannot call it; a fake that refused it would hide a
+        regression where a leftover account-wide call is what does the damage.
+        """
         self.calls.append("close_all_positions")
         self.flattens.append("close_all_positions")
+        self.positions = []
 
     async def cancel_all_orders(self) -> None:
         """Recorded too: cancelling is not flattening, and the assertion says so."""
@@ -172,8 +207,10 @@ class RecordingAdapter(ExchangeAdapter):
         )
 
     async def cancel_order(self, exchange_order_id: str) -> bool:
-        self._not_on_this_path("cancel_order")
-        return False
+        """Recorded: a stop that leaves its own orders working is the bug this now catches."""
+        self.calls.append("cancel_order")
+        self.cancelled.append(exchange_order_id)
+        return True
 
     async def get_order(self, exchange_order_id: str) -> ExchangeOrder | None:
         self._not_on_this_path("get_order")
@@ -203,12 +240,13 @@ class RecordingAdapter(ExchangeAdapter):
         raise AssertionError("unreachable")
 
     async def get_positions(self) -> list[Position]:
-        self._not_on_this_path("get_positions")
-        return []
+        """The venue's answer, which is the only source for "what is open" (D-21)."""
+        self.calls.append("get_positions")
+        return list(self.positions)
 
     async def get_position(self, symbol: str) -> Position | None:
-        self._not_on_this_path("get_position")
-        return None
+        self.calls.append("get_position")
+        return next((p for p in self.positions if p.symbol == symbol), None)
 
     async def get_bars(
         self,
@@ -547,42 +585,49 @@ async def _reap(*tasks: asyncio.Task[Any]) -> None:
 # =============================================================================
 
 
-async def test_stopping_a_paper_run_sends_one_flatten_and_no_new_order(
-    weaver: WeaverHarness,
-) -> None:
-    """A started paper run, stopped by production's own stop path, liquidates once.
+async def test_stopping_a_paper_run_sends_no_broker_call_at_all(weaver: WeaverHarness) -> None:
+    """A stop closes nothing. It was never allowed to place an order, and since D-21 it may not close one.
 
-    The entrance is ``RunManager.stop`` — the very call ``POST /api/v1/runs/{id}/stop``
-    makes (``src/glados/routes/runs.py:110-122``). Going through the route instead would
-    weld this gate to the auth ruling: the moment the token becomes mandatory, an
-    unauthenticated stop would be refused and this flatten assertion would go red for a
-    reason that is not about flattening.
+    The entrance is ``RunManager.stop`` — the very call ``POST /api/v1/runs/{id}/stop`` makes. Going through
+    the route would weld this to the auth ruling rather than the money ruling under test.
+
+    This is D-21's assertion, and it is stronger than the one it replaces: the old case demanded exactly one
+    account-wide flatten per stop; this one demands no position-touching call of any kind. The press is twice
+    over, because a double-click on a phone is the shape that used to liquidate twice.
     """
     run = await weaver.create_run(RunMode.PAPER, SilentStrategy())
     started = await weaver.start(run.id)
     assert started.status is RunStatus.RUNNING, (
-        f"the paper run is {started.status}, not RUNNING: there was no running run to "
-        "stop, and the flatten count below would be measuring a run that never started"
+        f"the paper run is {started.status}, not RUNNING: there was no running run to stop, and the "
+        "call counts below would be measuring a run that never started"
     )
+    weaver.adapter.positions = [_position(SYMBOL, Decimal(3))]
 
-    flattens_before = len(weaver.adapter.flattens)
     submits_before = len(weaver.adapter.submitted)
+    closes_before = len(weaver.adapter.closes)
+    flattens_before = len(weaver.adapter.flattens)
 
     await weaver.run_manager.stop(run.id)
+    await weaver.run_manager.stop(run.id)
 
-    flattens = len(weaver.adapter.flattens) - flattens_before
-    assert flattens == 1, (
-        f"close_all_positions was awaited {flattens} time(s) during the stop of a paper "
-        "run; one is the ruling. Nothing flattens today: the method exists only on "
-        "AlpacaAdapter (src/veda/adapters/alpaca_adapter.py:622, which already passes "
-        "cancel_orders=True), cancel_all_orders (:617) has no caller in src/, and "
-        "src/veda/interfaces.py declares neither name — so VedaService._adapter, typed as "
-        "that ABC, cannot be asked to flatten."
-    )
     submits = len(weaver.adapter.submitted) - submits_before
-    assert submits == 0, (
-        f"the stop put {submits} new order(s) on the broker: flattening is one "
-        "close_all_positions call, not a fresh order through the order path"
+    closes = len(weaver.adapter.closes) - closes_before
+    flattens = len(weaver.adapter.flattens) - flattens_before
+    assert submits == 0, f"the stop placed {submits} new order(s): stopping is not trading"
+    assert closes == 0, (
+        f"the stop issued {closes} per-symbol close(s): Stop does not touch the account (D-21), "
+        "flattening is its own deliberate act, reachable at POST /runs/{id}/flatten"
+    )
+    assert flattens == 0, (
+        f"the stop issued {flattens} account-wide liquidation(s): close_all_positions is off the adapter "
+        "contract precisely so that no production path can reach it (D-21, F-40)"
+    )
+    assert weaver.adapter.positions, (
+        "the run's position is gone from the venue after a Stop: what the owner presses when he"
+        " says 'stop' must not be a liquidation he has to re-explain to himself afterwards"
+    )
+    assert run.status is RunStatus.STOPPED, (
+        "the run did not stop either, so this guard stopped nothing"
     )
 
 
@@ -608,35 +653,14 @@ async def test_stopping_a_run_that_never_started_sends_no_broker_call(
 
     await weaver.run_manager.stop(run.id)
 
-    assert weaver.adapter.flattens == [], (
-        f"stopping a run that never started sent {len(weaver.adapter.flattens)} "
-        "account-wide liquidation call(s): a Stop button on an idle run flattened "
-        "positions belonging to some other run in the same account"
+    assert weaver.adapter.flattens == [] and weaver.adapter.closes == [], (
+        f"stopping a run that never started touched the account: {len(weaver.adapter.flattens)} "
+        f"account-wide and {len(weaver.adapter.closes)} per-symbol close(s). A PENDING run opened nothing, "
+        "so its Stop button may not close anything belonging to another run in the same account"
     )
     assert run.status is RunStatus.STOPPED, (
         "the run is not STOPPED either, so the refusal was not a guard — the stop just "
         "did not happen at all"
-    )
-
-
-async def test_a_repeated_stop_flattens_once(weaver: WeaverHarness) -> None:
-    """Two presses of Stop are one flatten, not two account-wide liquidations.
-
-    The idempotency that already exists for the status (stop() returns early when the run
-    is already STOPPED) has to cover the broker call too, or a double-click on a phone
-    liquidates twice.
-    """
-    run = await weaver.create_run(RunMode.PAPER, SilentStrategy())
-    await weaver.start(run.id)
-
-    await weaver.run_manager.stop(run.id)
-    first = len(weaver.adapter.flattens)
-    await weaver.run_manager.stop(run.id)
-
-    assert first == 1, f"the first stop flattened {first} times; one is the ruling"
-    assert len(weaver.adapter.flattens) == 1, (
-        f"the second stop flattened again ({len(weaver.adapter.flattens)} total): "
-        "a repeated Stop on an already-stopped run re-liquidates the account"
     )
 
 

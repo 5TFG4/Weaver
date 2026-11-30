@@ -194,7 +194,7 @@ class ConcreteAdapter(ExchangeAdapter):
     async def submit_order(self, intent):
         return OrderSubmitResult(True, "test", OrderStatus.SUBMITTED)
 
-    async def close_all_positions(self) -> None:
+    async def close_position(self, symbol, qty):
         """Implemented so the class is instantiable; the ABC gained it in S1b."""
         return None
 
