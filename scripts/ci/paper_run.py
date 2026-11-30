@@ -29,7 +29,6 @@ import sys
 import time
 import urllib.error
 import urllib.request
-from datetime import UTC, datetime
 from typing import Any
 
 # The run's shape, in the log so nobody has to guess what was tested. The quantity is explicit and
@@ -190,7 +189,7 @@ def main() -> int:
         )
         api("POST", f"/api/v1/runs/{run_id}/stop")
         return 1
-    dump("bars", fresh)
+    dump("行情存储（应用自己的刷新产出的）", fresh)
 
     # --- 2. start, and wait for this run's own order to appear ---------------------------------
     status, started = api("POST", f"/api/v1/runs/{run_id}/start")
@@ -273,34 +272,50 @@ def main() -> int:
 
 
 def _fresh_bars() -> dict[str, Any] | None:
-    """Enough bars, and the newest one recent enough to be the service's own refresh.
+    """Read the store the strategy actually reads, not the HTTP door that is known-broken.
 
-    ``limit`` doubles as the window here: with no explicit ``start``/``end`` the route resolves a
-    window of ``limit`` bars ending now (routes/candles.py:117-186), so asking for two bars asks
-    about the last two minutes — which any refresh that is merely on its 60-second schedule can
-    miss. Sixty bars is the same width the refresh itself re-reads (``liveness.py:43``), and the
-    answer's own ``newest_timestamp`` is what decides freshness. A 503 is the route being honest
-    about a dead source (F-9) and is reported, not retried into silence.
+    The first version of this probe asked ``GET /api/v1/candles``. Against a deployment with a broker
+    configured the route is allowed to answer only from a live source (F-9's rule: a dead source must
+    not be dressed up as "no candles"), and the live source cannot answer at all — the real run's log
+    quoted the SDK directly: ``get_stock_bars() got an unexpected keyword argument
+    'symbol_or_symbols'``, on the stock client, for a symbol that is not stock. That 503 was the
+    route telling the truth (see F-9); it was never evidence that bars were missing.
+
+    So the check goes to the table itself — the one Greta serves strategies from
+    (``greta_service.py:225``) and the one the service's own liveness refresh fills
+    (``liveness.py:78-94``). If the refresh is not landing rows, this says so; nothing outside the
+    service is asked to fill them in.
     """
-    status, payload = api("GET", f"/api/v1/candles?symbol={SYMBOL}&timeframe={TIMEFRAME}&limit=60")
-    if status == 503:
-        log(f"行情来源拒绝回答（路由原话）：{payload}")
-        return None
-    if status != 200:
-        log(f"行情读取失败 HTTP {status}: {payload}")
-        return None
-    items = payload.get("items", []) if isinstance(payload, dict) else []
-    newest_raw = payload.get("newest_timestamp") if isinstance(payload, dict) else None
-    if len(items) < 2 or not newest_raw:
-        return None
-    newest = datetime.fromisoformat(str(newest_raw).replace("Z", "+00:00"))
-    age = (datetime.now(UTC) - newest).total_seconds()
-    log(f"行情：{len(items)} 根，最新一根 {newest:%H:%M:%S}Z（{age:.0f}s 前）")
-    return (
-        {"count": len(items), "newest": newest_raw, "age_seconds": round(age)}
-        if age <= FRESH_SECONDS
-        else None
+    sql = (
+        "select count(*), coalesce(extract(epoch from now() - max(timestamp)), -1) "
+        "from bars where symbol = :'sym' and timeframe = :'tf'"
     )
+    try:
+        proc = subprocess.run(
+            ["psql", "-At", "-F", "|", "-v", f"sym={SYMBOL}", "-v", f"tf={TIMEFRAME}", "-c", sql],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=30,
+        )
+    except Exception as exc:  # noqa: BLE001 - a missing client must be reported, not disguised as "no bars"
+        log(f"行情存储读取不可用（这不是没行情）：{exc}")
+        return None
+    if proc.returncode != 0:
+        log(f"行情存储读取失败（这不是没行情）：{proc.stderr.strip()[:160]}")
+        return None
+
+    try:
+        count_raw, age_raw = proc.stdout.strip().split("|")
+        count, age = int(count_raw), float(age_raw)
+    except ValueError:
+        log(f"行情存储返回读不懂（这不是没行情）：{proc.stdout.strip()[:160]!r}")
+        return None
+
+    log(f"行情存储：{count} 根，最新一根距今 {age:.0f}s")
+    if count < 2 or age > FRESH_SECONDS:
+        return None
+    return {"store_rows": count, "newest_age_seconds": round(age)}
 
 
 def _finish(run_id: str) -> None:

@@ -103,6 +103,14 @@ jobs:
       ALPACA_PAPER_API_KEY: ${{ secrets.ALPACA_PAPER_API_KEY }}
       ALPACA_PAPER_API_SECRET: ${{ secrets.ALPACA_PAPER_API_SECRET }}
       ALPACA_PAPER_BASE_URL: https://paper-api.alpaca.markets
+      # The driver reads the bar store with psql, because that is the table strategies read —
+      # `/api/v1/candles` answers only from a live source when a broker is configured, and the live
+      # source is F-9's broken path. Credentials are the service's own, nothing else.
+      PGHOST: 127.0.0.1
+      PGPORT: "5432"
+      PGUSER: weaver
+      PGPASSWORD: weaver
+      PGDATABASE: weaver_paper
 
     steps:
       - uses: actions/checkout@v6
