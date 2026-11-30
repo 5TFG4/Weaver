@@ -150,6 +150,10 @@ class RecordingAdapter(ExchangeAdapter):
         self.closes: list[tuple[str, Decimal]] = []
         # What the venue is pretending to hold. A flatten test sets this; a stop test proves it is untouched.
         self.positions: list[Position] = []
+        # Whether a close also moves the position. Left True it behaves like a settled venue; a
+        # case sets it False to model the window where the request is accepted and the fill has
+        # not been reported, which is when a second press does its damage.
+        self.close_moves_position = True
         self.accepted_ids: list[str] = []
         self.cancelled: list[str] = []
         self._connected = False
@@ -182,6 +186,8 @@ class RecordingAdapter(ExchangeAdapter):
         """The per-run exit door (D-21): recorded with its size, never dialed."""
         self.calls.append("close_position")
         self.closes.append((symbol, qty))
+        if not self.close_moves_position:
+            return f"fake-venue-close-{len(self.closes)}"
         # Sized, not wholesale: the venue decrements a position by the quantity it was given and keeps the
         # symbol alive while any of it remains. Deleting the whole symbol here is what let a flatten that
         # re-asked for the same size look idempotent — the second press met "no position" instead of
@@ -196,6 +202,7 @@ class RecordingAdapter(ExchangeAdapter):
                 continue
             remaining.append(_position(symbol, left))
         self.positions = remaining
+        return f"fake-venue-close-{len(self.closes)}"
 
     async def close_all_positions(self) -> None:
         """Account-wide liquidation: recorded so a test can prove nothing reaches for it.

@@ -193,7 +193,7 @@ class MockExchangeAdapter(ExchangeAdapter):
             status=status,
         )
 
-    async def close_position(self, symbol: str, qty: Decimal) -> None:
+    async def close_position(self, symbol: str, qty: Decimal) -> str:
         """Refuse: no account here, so any answer about positions would be invented."""
         raise NotImplementedError(
             f"MockExchangeAdapter has no account and no positions, so it cannot close "

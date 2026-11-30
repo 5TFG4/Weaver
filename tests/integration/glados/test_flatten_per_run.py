@@ -33,7 +33,8 @@ import pytest
 
 from src.glados.schemas import RunMode
 from src.marvin.base_strategy import ActionType, BaseStrategy, StrategyAction
-from src.veda.models import OrderSide, Position, PositionSide
+from src.veda.models import OrderSide, OrderStatus, Position, PositionSide
+from src.veda.persistence import OrderRepository
 from src.walle.models import FillRecord, VedaOrder
 from tests.integration.glados.test_flatten import (
     BOUND_TIMEOUT_SECONDS,
@@ -182,9 +183,9 @@ async def test_a_flatten_closes_this_run_and_leaves_the_other_run_alone(
         f"the flatten returned {response.status_code}: {response.text}"
     )
     body = response.json()
-    assert [(row["symbol"], Decimal(row["qty"])) for row in body["closed"]] == [
+    assert [(row["symbol"], Decimal(row["qty"])) for row in body["close_requests"]] == [
         (SYMBOL_A, Decimal(3))
-    ], f"the flatten reported closing {body['closed']}; the run's own net was 3 of {SYMBOL_A}"
+    ], f"the flatten asked to close {body['close_requests']}; the run's own net was 3 of {SYMBOL_A}"
     assert weaver.adapter.closes == [(SYMBOL_A, Decimal(3))], (
         f"the venue was asked to close {weaver.adapter.closes}: one sized call for this run's symbol, "
         f"nothing else. {SYMBOL_B} belongs to another run in the same account"
@@ -252,8 +253,8 @@ async def test_a_second_flatten_press_closes_once(weaver: WeaverHarness) -> None
         f"the venue was asked to close {len(weaver.adapter.closes)} times: the books still show this run "
         "long 3 because nothing rewrites history, so the second press has to stop at the venue's answer"
     )
-    assert second.json()["closed"] == [], (
-        f"the second press reported closing {second.json()['closed']}"
+    assert second.json()["close_requests"] == [], (
+        f"the second press asked to close again: {second.json()['close_requests']}"
     )
     assert second.json()["refused"], (
         "the second press said nothing, which is indistinguishable from a no-op"
@@ -282,7 +283,9 @@ async def test_two_presses_on_one_run_do_not_close_another_runs_same_symbol_hold
     await weaver.start(other.id)
     await _seed_a_fill(weaver, holder.id, SYMBOL_A, "buy", Decimal(3))
     await _seed_a_fill(weaver, other.id, SYMBOL_A, "buy", Decimal(3))
-    weaver.adapter.positions = [_position(SYMBOL_A, Decimal(6))]  # one aggregated position, two owners
+    weaver.adapter.positions = [
+        _position(SYMBOL_A, Decimal(6))
+    ]  # one aggregated position, two owners
 
     first = await _post_over_http(weaver, f"/api/v1/runs/{holder.id}/flatten")
     second = await _post_over_http(weaver, f"/api/v1/runs/{holder.id}/flatten")
@@ -300,6 +303,70 @@ async def test_two_presses_on_one_run_do_not_close_another_runs_same_symbol_hold
         f"the venue was asked to close {weaver.adapter.closes}: this run's own net is 3, so one sized call "
         "is the whole of what it may ask for"
     )
+
+
+async def test_a_close_that_has_not_reported_a_fill_is_not_asked_for_again(
+    weaver: WeaverHarness,
+) -> None:
+    """The window where the damage happens: the venue took the request, the position has not moved.
+
+    A decrementing fake proves the after-the-fill case and nothing else. Here the account still reports all
+    6 of the symbol — A's 3 and B's 3 — because no fill has come back, so a flatten that re-derived its size
+    from fills would ask for 3 again and take B's holding. It does not, and the reason it can know that is a
+    **row in the books**: the assertion therefore goes through ``OrderRepository`` and not to an in-memory
+    object, because a close recorded only in memory would not survive the press that matters.
+    """
+    holder = await weaver.create_run(RunMode.PAPER, SilentStrategy())
+    other = await weaver.create_run(RunMode.PAPER, SilentStrategy())
+    await weaver.start(holder.id)
+    await weaver.start(other.id)
+    await _seed_a_fill(weaver, holder.id, SYMBOL_A, "buy", Decimal(3))
+    await _seed_a_fill(weaver, other.id, SYMBOL_A, "buy", Decimal(3))
+    weaver.adapter.positions = [_position(SYMBOL_A, Decimal(6))]
+    weaver.adapter.close_moves_position = False  # accepted, not yet filled
+
+    first = await _post_over_http(weaver, f"/api/v1/runs/{holder.id}/flatten")
+    second = await _post_over_http(weaver, f"/api/v1/runs/{holder.id}/flatten")
+
+    assert first.status_code == 200 and second.status_code == 200, (
+        f"the two presses returned {first.status_code} and {second.status_code}"
+    )
+    assert [(r["symbol"], Decimal(r["qty"])) for r in first.json()["close_requests"]] == [
+        (SYMBOL_A, Decimal(3))
+    ], f"the first press asked for {first.json()['close_requests']}"
+    assert second.json()["close_requests"] == [], (
+        f"with the position still reporting {weaver.adapter.positions[0].qty}, the second press asked to "
+        f"close {second.json()['close_requests']} again — that quantity is the other run's"
+    )
+    assert len(weaver.adapter.closes) == 1, (
+        f"the venue heard {len(weaver.adapter.closes)} close calls for a run that holds 3 of one symbol"
+    )
+    assert weaver.adapter.positions[0].qty == Decimal(6), (
+        "the fake moved the position, so this case stopped modelling the unreported window"
+    )
+
+    # The book must carry it: this row, not a memory, is what tells the next press (or the next process,
+    # once F-12 reconciles) that this run already asked.
+    repository = OrderRepository(
+        session_factory=weaver.app.state.database.session_factory  # type: ignore[attr-defined]
+    )
+    rows = await repository.list_by_run_id(holder.id)
+    close_rows = [row for row in rows if row.client_order_id.startswith("fl-")]
+    assert len(close_rows) == 1, (
+        f"the books hold {len(close_rows)} close rows for this run; the close the venue accepted has to be "
+        "written down or the next press cannot see it"
+    )
+    recorded = close_rows[0]
+    assert (recorded.symbol, recorded.qty, recorded.side) == (
+        SYMBOL_A,
+        Decimal(3),
+        OrderSide.SELL,
+    ), f"the recorded close reads {(recorded.symbol, recorded.qty, recorded.side)}"
+    assert recorded.status is OrderStatus.SUBMITTED and recorded.filled_qty == Decimal(0), (
+        f"the row reads {recorded.status}/{recorded.filled_qty}: the venue accepted a request and has not "
+        "reported a fill, so the books may not claim one (§6.1)"
+    )
+    assert recorded.exchange_order_id, "the venue's own identity for the close was thrown away"
 
 
 async def test_a_stop_cancels_its_own_order_and_closes_nothing(

@@ -615,7 +615,7 @@ class AlpacaAdapter(ExchangeAdapter):
     # Bulk Operations (for test cleanup and account management)
     # =========================================================================
 
-    async def close_position(self, symbol: str, qty: Decimal) -> None:
+    async def close_position(self, symbol: str, qty: Decimal) -> str:
         """Close ``qty`` of one symbol, in the venue's own call.
 
         ``DELETE /positions/{symbol}`` with a quantity (`alpaca/trading/client.py:296`), so the venue sizes
@@ -624,11 +624,14 @@ class AlpacaAdapter(ExchangeAdapter):
         sides before asking (§6.1, D-21).
         """
         self._require_connection()
-        await asyncio.to_thread(
+        order = await asyncio.to_thread(
             self._trading_client.close_position,
             symbol,
             ClosePositionRequest(qty=str(qty)),
         )
+        # The venue's own identity for that close, handed back so the caller can write the request down.
+        # No second request: the close call is already an order at the venue.
+        return str(order.id)
 
     async def close_all_positions(self) -> None:
         """Liquidate everything — **test cleanup only**.

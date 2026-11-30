@@ -126,8 +126,10 @@ class ExchangeAdapter(ABC):
         """
 
     @abstractmethod
-    async def close_position(self, symbol: str, qty: Decimal) -> None:
+    async def close_position(self, symbol: str, qty: Decimal) -> str:
         """Close one position, sized by the caller (§6.1, D-21).
+
+        Returns the venue's identity for the closing order, so the caller can record the request.
 
         Per symbol, per size: the caller states how much of which symbol is its own, and the venue does the
         closing.  There is no account-wide form of this on the contract — an exit route that can liquidate

@@ -231,8 +231,13 @@ class Trade:
 
 
 @dataclass(frozen=True)
-class PositionClose:
-    """One position this run closed, at the size the run actually holds."""
+class PositionCloseRequest:
+    """One sized close this run **asked the venue for**, at the size the run actually holds.
+
+    Requested, not completed: the venue accepts a close and reports the fill later, and that gap is exactly
+    why a second press cannot be assumed harmless. Calling this anything that reads as finished would put a
+    word in the response the books have not earned (§6.1).
+    """
 
     symbol: str
     qty: Decimal
@@ -240,12 +245,15 @@ class PositionClose:
 
 @dataclass(frozen=True)
 class RunFlatten:
-    """What a deliberate flatten did, in the words a caller can show a human.
+    """What a deliberate flatten asked for, in the words a caller can show a human.
 
-    Closing changes no run status, so the answer cannot be "here is the run": it has to say what closed and
-    what was refused, or the press of a button looks like nothing happened (§6.1, D-21).
+    Closing changes no run status, so the answer cannot be "here is the run". It says what was requested and
+    what was refused, or the press of a button looks like nothing happened. ``close_requests`` are
+    submissions — whether any of them filled is F-12's question, not this object's.
+    ``refused`` is what was not closed and why, which includes "there was nothing left to ask for" —
+    a button press must never come back as silence.
     """
 
     run_id: str
-    closed: list[PositionClose]
+    close_requests: list[PositionCloseRequest]
     refused: list[str]
