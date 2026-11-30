@@ -2,6 +2,13 @@ name: Alpaca Integration
 
 on:
   workflow_dispatch:
+  schedule:
+    # Once a day, off the top of the hour. A press needs about four minutes to boot, migrate and fill
+    # the bar store, then up to forty-five waiting on a crossover, so a cadence shorter than the press
+    # would overlap — and the venue reads in scripts/ci/paper_run.py are account-wide, so two presses
+    # in flight would read each other's orders and the four checks would stop meaning anything. This
+    # is the automation the owner asked for; the spend it buys is recorded in D-13 (≤2 orders a day).
+    - cron: "17 5 * * *"
   push:
     branches: [main]
     paths:
@@ -75,11 +82,13 @@ jobs:
   # spends no orders by accident, and it only ever *reads* the venue: the account-wide cleanup that
   # the lane above's teardown performs is precisely what must not run while this one is observing.
   paper-run:
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
     runs-on: ubuntu-latest
     # Longer than the adapter lane's five minutes on purpose: this waits on real one-minute bars,
     # produced by the service's own refresh (app.py:375-386) rather than by anything we add here.
-    timeout-minutes: 40
+    # Sized to the wait below (45 min) plus boot, migrate, fill and teardown; a job that is killed
+    # mid-wait reports a truncation instead of a verdict, which is the one outcome worse than red.
+    timeout-minutes: 75
 
     services:
       postgres:
@@ -100,6 +109,11 @@ jobs:
       DB_URL: postgresql+asyncpg://weaver:weaver@localhost:5432/weaver_paper
       BASE_URL: http://127.0.0.1:8000
       API_TOKEN: paper-${{ github.run_id }}-${{ github.run_attempt }}
+      # 900s was the first guess and it is too short to be a verdict: the press reached fifteen
+      # minutes of a live run with no crossover and could only report 未覆盖. Watch it, do not
+      # trim it back — a window long enough to trade is the difference between silence and a
+      # check that never fired.
+      PAPER_RUN_ORDER_WAIT: "2700"
       ALPACA_PAPER_API_KEY: ${{ secrets.ALPACA_PAPER_API_KEY }}
       ALPACA_PAPER_API_SECRET: ${{ secrets.ALPACA_PAPER_API_SECRET }}
       ALPACA_PAPER_BASE_URL: https://paper-api.alpaca.markets
@@ -146,6 +160,14 @@ jobs:
         run: python scripts/ci/paper_run.py
 
       # The verdict lives in this step's output. No artifacts: same reason as the lane above.
-      - name: Service log when something failed
-        if: failure()
-        run: tail -120 /tmp/weaver.log
+      - name: Service log, always, pointed at the question this job answers
+        if: always()
+        # Not a tail alone. On an hour-long job the tail is the last minutes of access lines, and the
+        # fact this job exists to establish — did the service's own refresh keep landing rows? — lives
+        # in the liveness line, near the top. Run 46526260969 went green with the log undumped, so
+        # "no order appeared" could not be told apart from "the strategy was never fed". Printed to
+        # the job log, never uploaded: artifacts persist and are unmasked, which is the rule here.
+        run: |
+          grep -E "liveness|Traceback|ERROR|bars" /tmp/weaver.log | tail -80 || true
+          echo "--- tail 40 ---"
+          tail -40 /tmp/weaver.log || true
