@@ -22,7 +22,7 @@ import asyncio
 import os
 import uuid
 from collections.abc import AsyncGenerator
-from decimal import Decimal
+from decimal import ROUND_DOWN, Decimal
 
 import pytest
 
@@ -213,16 +213,20 @@ class TestAlpacaPositions:
     async def test_close_position_by_qty_is_the_shape_the_venue_accepts(
         self, adapter: AlpacaAdapter
     ) -> None:
-        """D-21's only exit route, executed against the venue: ``DELETE /positions/{symbol}`` with a qty.
+        """A **partial** close, executed against the venue: ``DELETE /positions/{symbol}`` with a qty.
 
         Everything about *which* positions a run may close is verified against the recording adapter
         (``tests/integration/glados/test_flatten_per_run.py``). What no fake can answer is whether our call
         **shape** is the one Alpaca accepts — and since D-21 made this the only way any run leaves a
-        position, a wrong shape would fail silently at the moment of maximum need. Two orders, spent once
-        per push that touches ``src/veda/**``: open tiny, close by quantity, read it back.
+        position, a wrong shape would fail silently at the moment of maximum need.
 
-        The fixture's teardown flattens the account whatever this case leaves, so closing the whole reported
-        position here (which may include an earlier case's fill) is not what keeps the account clean.
+        It closes **half** what the account reports, not all of it, because a partial close is the case we
+        actually rely on: a run's own net is smaller than the account's position whenever he holds more
+        than that run does, or two runs hold the same side (which D-20 allows and the side check in
+        ``flatten_run`` deliberately does not refuse). A test that closed everything would pass on a
+        request the venue read as "ignore the quantity and liquidate" — the one behaviour D-21 forbids.
+        Two orders, spent once per push that touches ``src/veda/**``; the fixture teardown flattens the
+        remainder whatever this leaves.
         """
         client_order_id = f"weaver-qty-{uuid.uuid4().hex[:12]}"
         intent = OrderIntent(
@@ -245,12 +249,27 @@ class TestAlpacaPositions:
         positions = await adapter.get_positions()
         btc = next((pos for pos in positions if "BTC" in pos.symbol), None)
         assert btc is not None, f"no BTC position to close; the account reports {positions!r}"
+        opened = btc.qty
+        # Crypto sizes carry eight decimals, and a half that cannot be represented must round down: rounding
+        # up would ask the venue to close more than the account holds, which is a full liquidation in disguise.
+        half = (opened / 2).quantize(Decimal("0.00000001"), rounding=ROUND_DOWN)
+        assert half > 0, (
+            f"cannot halve a position of {opened}: the case needs a size to be meaningful"
+        )
 
-        await adapter.close_position(btc.symbol, btc.qty)
+        await adapter.close_position(btc.symbol, half)
 
         await asyncio.sleep(3)
         after = await adapter.get_position(btc.symbol)
-        assert after is None or after.qty == 0, (
-            f"close_position({btc.symbol!r}, {btc.qty}) left {after!r}: either the request shape is wrong "
-            "or the venue did not act on the quantity — this is the only exit a run has (D-21)"
+        assert after is not None and after.qty > 0, (
+            f"closing {half} of {opened} left {after!r}: the venue treated a sized close as a full "
+            "liquidation, which is exactly the behaviour D-21 removed from the product"
+        )
+        assert after.qty < opened, (
+            f"closing {half} of {opened} left {after.qty} unchanged: the quantity in the request did not "
+            "reach the venue, so a run's own smaller net would have closed someone else's holding too"
+        )
+        assert after.qty >= opened * Decimal("0.25"), (
+            f"closing half of {opened} left only {after.qty}: more than three quarters went out on a "
+            "request that named half — the sized close cannot be trusted with a shared position"
         )
