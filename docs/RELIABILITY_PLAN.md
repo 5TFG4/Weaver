@@ -12,10 +12,9 @@
 > was argued, not a second authority.
 > 2026-11-30 fold: **370 lines left** (the completed Week-1/P2 work order, 108; three dated stage records,
 > 262) and the header's length-chain was cut to the few lines below. Nothing was dropped: the deletions are
-> Budget now `wc -l` = 487: **7 lines over the 480 declared on 2026-11-29.** S1b's §7 bullet was rewrapped
-> to the eight lines its pre-S1b text used (net zero, no fact dropped), so all of it is §6.1's perimeter
-> paragraph, which the owner's remote-device answer made false in three places. Measured after editing.
-> No sibling document.
+> Budget now `wc -l` = **486 — 6 over the 480 declared 2026-11-29.** S2 cut §7's S1/S1b prose to each phase's rule
+> plus its pinning test and spent the saving on S2's delivered record and two §6.1 read-side facts: **one line
+> repaid**. The rest is what was named at the start — §5's dated D0/D3/D4 baselines (≈70 lines), owner's call, open.
 ## 0. Locked Decisions
 
 | # | Decision | Given | Enforced by |
@@ -401,8 +400,10 @@ Three things the owner's 2026-11-30 answer made true, replacing what this paragr
 `0.0.0.0` bind (`config.py:146`) is **intended**, because the box serves his phone and a second machine;
 the backend's caller **is the proxy**, so per-caller identity does not exist and must not be faked by
 reading `X-Forwarded-For` — whoever can open the UI can press the buttons, which is acceptable for paper
-and is why funded money needs TLS and a real login on the UI host (S5); and S5's machine is **his own
-server**, stated as a shape only — no host, no path, nothing reachable written into this repo.
+and is why funded money needs TLS and a real login on the UI host (S5); S5's machine is **his own server**,
+stated as a shape only — no host, no path, nothing reachable written into this repo. Two read-side facts ride
+with it: the SSE bridge's `subscribe` is **unfiltered**, so a type added later reaches the browser by default
+and must be chosen knowingly; and `/events/stream` sits **outside the S1b gate** on purpose, at S5's auth-on.
 
 ### 6.2 Market data
 
@@ -439,24 +440,22 @@ Names are `S1…S6` here; the file's other vocabulary is `D*/P*/G*/F-*` (§0–�
 existing stages; **S6 is not a stage of this plan, so D-10 stands unchanged** — going funded remains the
 owner's act.
 
-- **S1 — an order a strategy decided actually goes out.** The runner mints a deterministic 36-char
-  `client_order_id` (`(run_id, ts, index, symbol)`), the consumer takes `run_id` from the envelope and
-  requires that id, crypto's default `time_in_force` becomes the GTC the paper lane proves, and the HTTP
-  door refuses an over-long id instead of failing after the broker accepted it. End-to-end from the real
-  producer: `tests/integration/veda/test_paper_order_end_to_end.py`. *(Not here: persist-before-submit —
-  §3 rules re-delivery out, dispatch fires once per append (`events/log.py:331,356`) and nothing replays;
-  startup adoption is S5. The caller-pin test belongs to the door work, not to S1.)*
-- **S1b — flatten exists, is wired, and cannot be reached by a stranger.** Landed 2026-11-30. `run.StopRequested`
-  had **no consumer at all** (`STOP_RUN` did nothing); `RunManager` consumes it now, on a manager-level task — never
-  inline, because an inline stop cancels the clock task it stands in (`clock/base.py:94-105`, `:146-161`). One broker
-  call, `close_all_positions`, in the live/paper stop branch only — never in the shared cleanup a backtest also
-  walks (`test_a_backtest_stop_sends_no_broker_call` is the pin) — and `cancel_all_orders` deleted so two calls
-  cannot ship. The gate is **token-only, always on, fail-closed**, in the one middleware that already decides, and
-  the key rides in the proxy, never in the browser. **Loopback appeared in this bullet and was withdrawn:** every
-  serving shape proxies, so the peer address *is* the proxy — a rule my proxy satisfies for everyone is not a control.
-- **S2 — it feeds itself and cannot hide.** Bar refresh without a human; a liveness line whose fourth
-  number is **refusals since the last heartbeat + last reason** (no heartbeat exists in `src/` today — this
-  is new work, not an extension); every emitted event consumed or deleted.
+- **S1 — landed 2026-11-29: an order a strategy decided actually goes out.** The runner mints a
+  deterministic 36-char `client_order_id`, the consumer takes `run_id` from the envelope, the door refuses an
+  over-long id instead of failing after the broker accepted it.
+- **S1b — landed 2026-11-30: flatten exists, is wired, and cannot be reached by a stranger.**
+  `run.StopRequested` had **no consumer at all**; `RunManager` consumes it now, on a manager-level task because
+  an inline stop cancels the clock task it stands in. One `close_all_positions`, live/paper only —
+  `test_a_backtest_stop_sends_no_broker_call` is the pin. Gate token-only, always on, fail-closed, the key in
+  the proxy and never in the browser; **loopback was withdrawn as a credential here** — every serving shape
+  proxies, so the peer address *is* the proxy.
+- **S2 — landed 2026-11-30: it feeds itself and cannot hide.** Bars arrive with no human: the one path
+  that existed (`scripts/ingest_bars.py` → `veda/ingest.ingest`, crypto-only per D-14) now runs on a tick for
+  the pairs run records declare. One task, body ordered **report, then refresh**, so a slow page delays the
+  next report and never the heartbeat; the line carries runs, `refusals=` and the last reason, counted **by
+  the door that refused** and nowhere else. 14 emitted-nowhere constants deleted, `run.Heartbeat` among them:
+  liveness is a log line for whoever reads logs, not a drip into every browser. Proof:
+  `tests/integration/glados/test_liveness.py`.
 - **S3 — it can be limited.** First item: **refuse a second concurrent live/paper run** — five lines at
   `run_manager.py:475-483`, which today checks only its own run while every run shares one broker account
   (`glados/app.py:186-196`). **This is a rail until per-run budgets exist (§6), not the design's answer to
