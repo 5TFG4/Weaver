@@ -12,9 +12,9 @@
 > was argued, not a second authority.
 > 2026-11-30 fold: **370 lines left** (the completed Week-1/P2 work order, 108; three dated stage records,
 > 262) and the header's length-chain was cut to the few lines below. Nothing was dropped: the deletions are
-> Budget now `wc -l` = 481: **one line over the 480 declared on 2026-11-29**, measured after D-16 and
-> D-17 (the owner's 2026-11-30 rulings, two rows) and S1's shorter §7 bullet and §5's duplicate
-> no-`DB_URL` counts (F-14 carries its own copy) went out — the arithmetic nets to one, not zero.
+> Budget now `wc -l` = 482: **two lines over the 480 declared on 2026-11-29** — one for D-16/D-17 after
+> S1's shorter §7 bullet and §5's duplicate no-`DB_URL` counts paid part of them, one more for the
+> three-line rewrite that makes §6.1's perimeter statement true since D-17. Measured after editing.
 > No sibling document.
 ## 0. Locked Decisions
 
@@ -52,7 +52,7 @@ Measured consequences: a run may already declare only crypto (`ingest/canonical.
 crypto client at `:212` is built and never used), so a broker-sourced crypto bar path is **work to do**, and bars 
 stay on Coinbase through S1–S4. It also makes `GET /api/v1/candles` a dead branch (§6). | Owner, 2026-11-30 |
 | D-16 | **Who picks and who closes.** The designated reviewer chooses the next increment and its boundary, `AGREE`s the written plan *before* code, checkpoints during the work, and signs the finished result. A PR may be opened without asking. **Merge is the owner's decision and is put to him only after that sign-off.** Under D-7's substitution the named bias travels with the substitute — over-engineering and over-defence is its known failure mode, the author's and the reviewer's too: additions need proof, deletions and factual corrections are taken. Names who holds D-5; changes nothing in D-5 or D-7. | Owner, 2026-11-30 | §7's phase entries; the PR→merge order |
-| D-17 | **`main` is protected, and it was not parked to S5 after all.** Required PR, enforced on administrators, force-push and branch deletion blocked, **zero required approvals so the owner is never locked out of his own repo**. The reviewer waived this until S5 (money control, not hygiene) and the owner overrode the waiver the same day S1 merged. Status read back from the API: `pr_required=true`, `enforce_admins=true`, `allow_deletions=false`. **Not tested**: that a direct push is actually refused — testing it means pushing at the protected branch. | Owner, 2026-11-30 (overriding the reviewer's waiver) | GitHub, not this repo's files — which is exactly why it is recorded here |
+| D-17 | **`main` is protected, and it was not parked to S5 after all.** Required PR, enforced on administrators, force-push and branch deletion blocked, **zero required approvals so the owner is never locked out of his own repo**. The reviewer waived this until S5 (money control, not hygiene) and the owner overrode the waiver the same day S1 merged. Status read back from the API: `pr_required=true`, `enforce_admins=true`, `allow_deletions=false`. **Not tested**: that a direct push is actually refused — testing it means pushing at the protected branch. | Owner, 2026-11-30 (overriding the reviewer's waiver) | GitHub, not this repo's files — which is exactly why it is recorded here. **Residual, stated so nobody over-reads it**: zero required approvals plus an admin token means it stops accidents (direct push, force-push, deletion), not a determined holder of this repo's token — the money control at S5 remains the machine the agent cannot reach |
 
 ## 1. Verified Defect Index
 
@@ -394,8 +394,9 @@ and `POST /runs/{id}/start|stop` (`src/glados/routes/runs.py:110,126`) — alrea
 (`haro/src/api/runs.ts:44,51`, `haro/src/api/orders.ts:37`). **Anything on the LAN can cancel orders or
 start and stop runs.** Fix: auth on by default.
 
-**The agent is inside the perimeter**: `main` has no branch protection and this agent's token holds
-admin (D-13). The mitigation for funded trading is a machine the agent cannot reach.
+**The agent is inside the perimeter**: its token holds admin, and `main` gained branch protection on
+2026-11-30 (D-17) — which stops accidents (direct push, force-push, deletion) and not a determined
+holder of this repo's token, so the mitigation for funded trading is still a machine the agent cannot reach.
 
 ### 6.2 Market data
 
