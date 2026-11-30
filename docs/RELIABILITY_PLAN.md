@@ -14,7 +14,7 @@
 > 262) and the header's length-chain was cut to the few lines below. Nothing was dropped: the deletions are
 > Budget now `wc -l` = **484 — 4 over the 480 declared 2026-11-29.** §7's delivered prose is cut to each phase's
 > rule plus its pinning test; §5's dated baselines and §1's closed rows stay, on the reviewer's 2026-11-30 call
-> that they are the provenance behind §6's money rules. D-18's row is the growth the arithmetic did not foresee.
+> that they are the provenance behind §6's money rules. D-18 and D-19 (the owner's rulings of 2026-11-30) are the growth the arithmetic did not foresee.
 ## 0. Locked Decisions
 
 | # | Decision | Given | Enforced by |
@@ -59,6 +59,7 @@ stay on Coinbase through S1–S4. It also makes `GET /api/v1/candles` a dead bra
 Line-by-line on 2026-11-28 @ `fb68da8`. Corrected 2026-11-28 after external review by
 `claude-opus-5-5`: **F-3 was overstated and is re-scoped; F-18/F-19 are new.**
 
+| D-19 | **Deployment topology is undecided, so no design may assume co-location.** Owner, 2026-11-30 (this session), asked which machine runs the box and which branch it follows: "可能会放在一个机器上？也可能不会是一个机器？不好说 看情况". Consequence, applied today: the single-process boundary in `start()`'s docstring and in §6.1's perimeter stay single-process — two backend processes sharing one account is not designed for and is not what this rail was built against — and no new code may read a local file, a loopback address, or "the same host" as a control. Which branch his machine follows stays open; `main` promotions remain his act (D-18). |
 | ID | Defect | Evidence | Fix |
 | --- | --- | --- | --- |
 | F-1 | **Closed by S1, 2026-11-30** — strategy orders always failed, silently: the producer omitted **both** `run_id` and `client_order_id`, the consumer indexed both, and the exception was swallowed. `payload["run_id"]` at `veda_service.py:416` fired first. The runner now mints a deterministic uuid5 key `(run_id, ts, index, symbol)` (`strategy_runner.py`), the consumer takes `run_id` from the envelope and refuses a keyless request loudly, and crypto's door default is the GTC the paper lane proves. Proven end-to-end from the real producer: `tests/integration/veda/test_paper_order_end_to_end.py`. **Still open**: F-23's cross-run id comparability (deliberately not delivered — `run_id` is in the seed, so two runs cannot block each other), and F-39/P2-4's refusal-visible-on-run-status | old: `marvin/strategy_runner.py:226-238`, `glados/services/domain_router.py:86-96`, `veda/veda_service.py:416-417`, swallowed at `events/log.py:391-410`; both keys indexed since `3528617` (2026-02-02); the honest admission lived at `tests/e2e/test_paper_flow.py:7-8` | S1 ✓ |
@@ -454,12 +455,11 @@ owner's act.
   that already existed (`scripts/ingest_bars.py` → `veda/ingest.ingest`), on a tick for the pairs run records
   declare; refusals are counted by the door that refused, and liveness is a log line, not a drip into every
   browser — 14 emitted-nowhere constants gone, `run.Heartbeat` among them (`test_liveness.py` is the proof).
-- **S3 — it can be limited.** First item: **refuse a second concurrent live/paper run** — five lines at
-  `run_manager.py:475-483`, which today checks only its own run while every run shares one broker account
-  (`glados/app.py:186-196`). **This is a rail until per-run budgets exist (§6), not the design's answer to
-  parallelism.** Then per-order, position and daily-loss limits and the hard stop at the door,
-  identical from every door, one risk function shared with the backtest. *(This item moves forward the day
-  S1/S1b are exercised with two runs.)*
+- **S3 — it can be limited.** **S3-a landed 2026-11-30: one live/paper run at a time**, refused at the door he presses
+  — 409 naming the run that holds the account: `run_manager.py:455` locked only its own run while every run shares one
+  `VedaService` (`app.py:186-196`). Backtests stay unlimited; the run already trading is untouched (`test_one_live_run.py`).
+  **A rail until per-run budgets exist (§6, D-15), not the answer to parallelism.** Next: per-order, position and
+  daily-loss limits and the hard stop, one risk function shared with the backtest; a kill switch is in neither, unbuilt.
 - **S4 — it can be believed.** One unattended paper day with orders and fills readable from rows that
   already exist, plus a replay; the same strategy making the same **decisions** in backtest and on paper.
   Acceptance includes the flatten rehearsed on paper.

@@ -9,7 +9,7 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 
 from src.glados.dependencies import get_result_repository, get_run_manager
-from src.glados.exceptions import RunNotFoundError, RunNotStartableError
+from src.glados.exceptions import ConcurrentRunError, RunNotFoundError, RunNotStartableError
 from src.glados.schemas import (
     BacktestResultResponse,
     RunCreate,
@@ -148,6 +148,17 @@ async def start_run(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Run not found: {run_id}",
         )
+    except ConcurrentRunError as exc:
+        # This string is what appears on the owner's phone: the UI puts ``detail`` verbatim into an error
+        # notification (haro/src/api/client.ts:86-97, haro/src/hooks/useRuns.ts:112-119). So it names the run
+        # holding the account, then the remedy, in the order a person reading it on a phone needs them.
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=(
+                f"run {exc.occupying_run_id} ({exc.occupying_mode}) is using this account — "
+                "stop it first (stopping flattens its positions)"
+            ),
+        ) from exc
     except RunNotStartableError:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
