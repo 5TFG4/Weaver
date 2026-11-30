@@ -344,7 +344,11 @@ def _verdict() -> int:
         for line in NOT_COVERED:
             log(f"未覆盖：{line}")
         log("结论：链路未覆盖 —— 这不是通过")
-        return 0
+        # Non-zero, and a different code from a real failure. This job's only product is a verdict, and
+        # 链路未覆盖 is not a verdict about the system: exiting 0 would report a conclusion the press
+        # never reached, and put a green badge beside a line that says it is not a pass. A daily press
+        # that cannot reach the venue must look like what it is.
+        return 2
     log("结论：四条判据全部覆盖且通过")
     return 0
 
