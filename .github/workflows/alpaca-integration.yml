@@ -21,10 +21,14 @@ jobs:
   alpaca-paper:
     # Fork protection: fork PRs receive empty secrets, so tests would skip.
     # This condition prevents wasting CI minutes on fork PRs entirely.
+    #
+    # A manual dispatch is a different job's business (``paper-run`` below), and the two must not
+    # overlap: this lane's own fixture cleanup calls ``close_all_positions()``, an account-wide
+    # flatten plus cancel, which would erase the exact state the manual paper run is reading (D-13).
     if: >-
-      github.event_name == 'push' ||
-      github.event_name == 'workflow_dispatch' ||
-      github.event.pull_request.head.repo.full_name == github.repository
+      github.event_name != 'workflow_dispatch' &&
+      ( github.event_name == 'push' ||
+        github.event.pull_request.head.repo.full_name == github.repository )
     runs-on: ubuntu-latest
     timeout-minutes: 5
 
@@ -63,3 +67,77 @@ jobs:
     # SECURITY: No artifact uploads — intentional.
     # Container logs / test output could contain API responses.
     # In a public repo, artifact contents are NOT auto-masked by GitHub.
+
+  # One hand-triggered walk of the real chain: the service plus the paper account, one order, Stop,
+  # then two flattens. It exists because nothing else can reach the venue — the credentials are
+  # GitHub secrets read in exactly one place (this file), and the compose smoke blanks all four
+  # Alpaca keys on purpose (scripts/ci/compose-smoke.sh). Nothing auto-triggers this job, so it
+  # spends no orders by accident, and it only ever *reads* the venue: the account-wide cleanup that
+  # the lane above's teardown performs is precisely what must not run while this one is observing.
+  paper-run:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    # Longer than the adapter lane's five minutes on purpose: this waits on real one-minute bars,
+    # produced by the service's own refresh (app.py:375-386) rather than by anything we add here.
+    timeout-minutes: 40
+
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: weaver
+          POSTGRES_PASSWORD: weaver
+          POSTGRES_DB: weaver_paper
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    env:
+      DB_URL: postgresql+asyncpg://weaver:weaver@localhost:5432/weaver_paper
+      BASE_URL: http://127.0.0.1:8000
+      API_TOKEN: paper-${{ github.run_id }}-${{ github.run_attempt }}
+      ALPACA_PAPER_API_KEY: ${{ secrets.ALPACA_PAPER_API_KEY }}
+      ALPACA_PAPER_API_SECRET: ${{ secrets.ALPACA_PAPER_API_SECRET }}
+      ALPACA_PAPER_BASE_URL: https://paper-api.alpaca.markets
+
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+
+      - name: Cache pip dependencies
+        uses: actions/cache@v5
+        with:
+          path: ~/.cache/pip
+          key: pip-${{ hashFiles('docker/backend/requirements.lock.txt') }}
+          restore-keys: pip-
+
+      - name: Install dependencies
+        run: pip install -r docker/backend/requirements.lock.txt
+
+      - name: Migrate
+        run: alembic upgrade head
+
+      - name: Start the service
+        run: |
+          SECURITY_API_TOKEN="$API_TOKEN" ENVIRONMENT=development \
+            nohup uvicorn weaver:app --host 127.0.0.1 --port 8000 > /tmp/weaver.log 2>&1 &
+          for _ in $(seq 1 60); do
+            if curl -sf http://127.0.0.1:8000/api/v1/healthz > /dev/null; then echo "service up"; exit 0; fi
+            sleep 2
+          done
+          echo "the service never became healthy"; tail -40 /tmp/weaver.log; exit 1
+
+      - name: Drive one paper run over the real API
+        run: python scripts/ci/paper_run.py
+
+      # The verdict lives in this step's output. No artifacts: same reason as the lane above.
+      - name: Service log when something failed
+        if: failure()
+        run: tail -120 /tmp/weaver.log
