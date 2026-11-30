@@ -292,7 +292,12 @@ def _fresh_bars() -> dict[str, Any] | None:
     )
     try:
         proc = subprocess.run(
-            ["psql", "-At", "-F", "|", "-v", f"sym={SYMBOL}", "-v", f"tf={TIMEFRAME}", "-c", sql],
+            # The statement goes in on stdin, not via -c: psql does not interpolate the :'name'
+            # variables in a -c command, so -c sends `:'sym'` to the server verbatim and the server
+            # answers `syntax error at or near ":"`. Measured in run 46524964012 and reproduced
+            # against a local Postgres: -c fails, stdin returns the row.
+            ["psql", "-At", "-F", "|", "-v", f"sym={SYMBOL}", "-v", f"tf={TIMEFRAME}"],
+            input=sql,
             capture_output=True,
             text=True,
             check=False,
@@ -312,6 +317,10 @@ def _fresh_bars() -> dict[str, Any] | None:
         log(f"行情存储返回读不懂（这不是没行情）：{proc.stdout.strip()[:160]!r}")
         return None
 
+    if count == 0:
+        # An empty store has no age to report; printing -1s would read like a bar from the future.
+        log(f"行情存储：{SYMBOL}/{TIMEFRAME} 一根都没有")
+        return None
     log(f"行情存储：{count} 根，最新一根距今 {age:.0f}s")
     if count < 2 or age > FRESH_SECONDS:
         return None
