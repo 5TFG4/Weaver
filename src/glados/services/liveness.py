@@ -66,9 +66,12 @@ class Liveness:
 
     async def run_once(self) -> str:
         """The whole body, callable once by a test and forever by the task."""
-        line = await self._report()
+        runs = (
+            await self._waiting()
+        )  # reported and refreshed from one read, so they cannot disagree
+        line = await self._report(runs)
         logger.info(line)
-        await self._refresh()
+        await self._refresh(self._pairs(runs))
         return line
 
     async def _waiting(self) -> list[Run]:
@@ -89,8 +92,7 @@ class Liveness:
                     pairs.add((symbol, timeframe))
         return sorted(pairs)
 
-    async def _report(self) -> str:
-        runs = await self._waiting()
+    async def _report(self, runs: list[Run]) -> str:
         parts = [f"liveness runs={len(runs)}", f"refusals={self.refusals.count}"]
         if self.refusals.last_reason:
             parts.append(f"last_refusal={self.refusals.last_reason!r}")
@@ -103,8 +105,7 @@ class Liveness:
             parts.append(f"{symbol}/{timeframe} bar_age_s={age:.0f}")
         return " ".join(parts)
 
-    async def _refresh(self) -> None:
-        pairs = self._pairs(await self._waiting())
+    async def _refresh(self, pairs: list[tuple[str, str]]) -> None:
         if not pairs:
             return
         end = datetime.now(UTC)

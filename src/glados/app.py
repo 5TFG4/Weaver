@@ -27,7 +27,7 @@ from src.glados.routes.orders import router as orders_router
 from src.glados.routes.runs import router as runs_router
 from src.glados.routes.sse import router as sse_router
 from src.glados.routes.strategies import router as strategies_router
-from src.glados.services.liveness import LIVENESS_INTERVAL_SECONDS, Liveness
+from src.glados.services.liveness import LIVENESS_INTERVAL_SECONDS, Liveness, Refusals
 from src.glados.services.market_data_service import (
     DEFAULT_LOOKBACK,
     load_latest_window,
@@ -295,7 +295,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             run_manager=run_manager,
         )
 
-    liveness = Liveness(run_manager=run_manager, bar_repository=bar_repository)
+    liveness = Liveness(
+        run_manager=run_manager, bar_repository=bar_repository, refusals=app.state.refusals
+    )
     app.state.liveness = liveness
     liveness_task = asyncio.create_task(_liveness_loop(liveness))
 
@@ -420,6 +422,9 @@ def create_app(settings: WeaverConfig | None = None) -> FastAPI:
 
     # Store settings in app state for dependency injection
     app.state.settings = settings
+    # Owned here, not by ``Liveness``: a refusal that arrives before the lifespan builds anything is still
+    # a refusal, and the line must be able to say so.
+    app.state.refusals = Refusals()
 
     @app.middleware("http")
     async def auth_middleware(request: Request, call_next: Any) -> Any:
@@ -436,9 +441,7 @@ def create_app(settings: WeaverConfig | None = None) -> FastAPI:
         def refuse(reason: str, response: JSONResponse) -> JSONResponse:
             # Counted here, at the door that made it: this is the only place that knows a refusal
             # happened and why.  The liveness line reads the count; nothing else writes it.
-            gate = getattr(app.state, "liveness", None)
-            if gate is not None:
-                gate.refusals.note(reason)
+            app.state.refusals.note(reason)
             return response
 
         # Starting a run places orders; stopping one flattens the account.  These two

@@ -12,9 +12,9 @@
 > was argued, not a second authority.
 > 2026-11-30 fold: **370 lines left** (the completed Week-1/P2 work order, 108; three dated stage records,
 > 262) and the header's length-chain was cut to the few lines below. Nothing was dropped: the deletions are
-> Budget now `wc -l` = **486 — 6 over the 480 declared 2026-11-29.** S2 cut §7's S1/S1b prose to each phase's rule
-> plus its pinning test and spent the saving on S2's delivered record and two §6.1 read-side facts: **one line
-> repaid**. The rest is what was named at the start — §5's dated D0/D3/D4 baselines (≈70 lines), owner's call, open.
+> Budget now `wc -l` = **484 — 4 over the 480 declared 2026-11-29.** §7's delivered prose is cut to each phase's
+> rule plus its pinning test; §5's dated baselines and §1's closed rows stay, on the reviewer's 2026-11-30 call
+> that they are the provenance behind §6's money rules. D-18's row is the growth the arithmetic did not foresee.
 ## 0. Locked Decisions
 
 | # | Decision | Given | Enforced by |
@@ -52,6 +52,7 @@ crypto client at `:212` is built and never used), so a broker-sourced crypto bar
 stay on Coinbase through S1–S4. It also makes `GET /api/v1/candles` a dead branch (§6). | Owner, 2026-11-30 |
 | D-16 | **Who picks and who closes.** The designated reviewer chooses the next increment and its boundary, `AGREE`s the written plan *before* code, checkpoints during the work, and signs the finished result. A PR may be opened without asking. **Merge is the owner's decision and is put to him only after that sign-off.** Under D-7's substitution the named bias travels with the substitute — over-engineering and over-defence is its known failure mode, the author's and the reviewer's too: additions need proof, deletions and factual corrections are taken. Names who holds D-5; changes nothing in D-5 or D-7. | Owner, 2026-11-30 | §7's phase entries; the PR→merge order |
 | D-17 | **`main` is protected, and it was not parked to S5 after all.** Required PR, enforced on administrators, force-push and branch deletion blocked, **zero required approvals so the owner is never locked out of his own repo**. The reviewer waived this until S5 (money control, not hygiene) and the owner overrode the waiver the same day S1 merged. Status read back from the API: `pr_required=true`, `enforce_admins=true`, `allow_deletions=false`. **Not tested**: that a direct push is actually refused — testing it means pushing at the protected branch. | Owner, 2026-11-30 (overriding the reviewer's waiver) | GitHub, not this repo's files — which is exactly why it is recorded here. **Residual, stated so nobody over-reads it**: zero required approvals plus an admin token means it stops accidents (direct push, force-push, deletion), not a determined holder of this repo's token — the money control at S5 remains the machine the agent cannot reach |
+| D-18 | **One `dev`, one `main`; `main` only ever receives merges from `dev`.** The owner's words 2026-11-30: "就一个main一个dev main只能从dev合 dev也不能直接编辑必须worktree pr进去。 dev没问题了不定期推进main作为稳定发布" — so `dev` is the daily line and `main` is a stable release, promotion is irregular and his, and **neither branch is edited directly**: work in a worktree, land by PR. He added "也可以有固定的cicd流程啥的" as a possibility, not a requirement, so nothing was built for it; what exists already runs on PRs into both. |
 
 ## 1. Verified Defect Index
 
@@ -449,13 +450,10 @@ owner's act.
   `test_a_backtest_stop_sends_no_broker_call` is the pin. Gate token-only, always on, fail-closed, the key in
   the proxy and never in the browser; **loopback was withdrawn as a credential here** — every serving shape
   proxies, so the peer address *is* the proxy.
-- **S2 — landed 2026-11-30: it feeds itself and cannot hide.** Bars arrive with no human: the one path
-  that existed (`scripts/ingest_bars.py` → `veda/ingest.ingest`, crypto-only per D-14) now runs on a tick for
-  the pairs run records declare. One task, body ordered **report, then refresh**, so a slow page delays the
-  next report and never the heartbeat; the line carries runs, `refusals=` and the last reason, counted **by
-  the door that refused** and nowhere else. 14 emitted-nowhere constants deleted, `run.Heartbeat` among them:
-  liveness is a log line for whoever reads logs, not a drip into every browser. Proof:
-  `tests/integration/glados/test_liveness.py`.
+- **S2 — landed 2026-11-30: it feeds itself and cannot hide.** Bars arrive with no human through the one path
+  that already existed (`scripts/ingest_bars.py` → `veda/ingest.ingest`), on a tick for the pairs run records
+  declare; refusals are counted by the door that refused, and liveness is a log line, not a drip into every
+  browser — 14 emitted-nowhere constants gone, `run.Heartbeat` among them (`test_liveness.py` is the proof).
 - **S3 — it can be limited.** First item: **refuse a second concurrent live/paper run** — five lines at
   `run_manager.py:475-483`, which today checks only its own run while every run shares one broker account
   (`glados/app.py:186-196`). **This is a rail until per-run budgets exist (§6), not the design's answer to
