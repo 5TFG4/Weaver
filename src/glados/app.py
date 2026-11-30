@@ -6,10 +6,11 @@ Creates and configures the FastAPI application.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from typing import Any
 
 from fastapi import FastAPI, Request
@@ -26,6 +27,7 @@ from src.glados.routes.orders import router as orders_router
 from src.glados.routes.runs import router as runs_router
 from src.glados.routes.sse import router as sse_router
 from src.glados.routes.strategies import router as strategies_router
+from src.glados.services.liveness import LIVENESS_INTERVAL_SECONDS, Liveness
 from src.glados.services.market_data_service import (
     DEFAULT_LOOKBACK,
     load_latest_window,
@@ -293,6 +295,10 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             run_manager=run_manager,
         )
 
+    liveness = Liveness(run_manager=run_manager, bar_repository=bar_repository)
+    app.state.liveness = liveness
+    liveness_task = asyncio.create_task(_liveness_loop(liveness))
+
     stop_subscription_id = await run_manager.subscribe_stop_requests()
     logger.info("run.StopRequested wired to RunManager.stop (it had no consumer at all)")
 
@@ -304,6 +310,10 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     logger.info("Stored bars (BarRepository) wired to live.FetchWindow events")
 
     yield
+
+    liveness_task.cancel()
+    with suppress(asyncio.CancelledError):
+        await liveness_task
 
     # =========================================================================
     # Shutdown
@@ -357,6 +367,20 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
 
 # Matched by suffix: the route is /api/v1/runs/{run_id}/{action}.
+async def _liveness_loop(liveness: Liveness) -> None:
+    """The increment's one periodic task: report, then refresh, forever.
+
+    A pass that raises is logged, never swallowed into a dead loop — a heartbeat that stopped is the
+    exact failure this file exists to make visible, and the loop dying quietly would be its successor.
+    """
+    while True:
+        await asyncio.sleep(LIVENESS_INTERVAL_SECONDS)
+        try:
+            await liveness.run_once()
+        except Exception:
+            logger.exception("liveness pass failed; the next pass is still scheduled")
+
+
 _MONEY_ROUTES: frozenset[str] = frozenset({"start", "stop"})
 
 
@@ -408,6 +432,15 @@ def create_app(settings: WeaverConfig | None = None) -> FastAPI:
             return await call_next(request)
 
         security = settings.security
+
+        def refuse(reason: str, response: JSONResponse) -> JSONResponse:
+            # Counted here, at the door that made it: this is the only place that knows a refusal
+            # happened and why.  The liveness line reads the count; nothing else writes it.
+            gate = getattr(app.state, "liveness", None)
+            if gate is not None:
+                gate.refusals.note(reason)
+            return response
+
         # Starting a run places orders; stopping one flattens the account.  These two
         # are gated regardless of `environment` (config.py:205-209 gates the rest and
         # is untouched).  One branch decides the door.
@@ -421,11 +454,14 @@ def create_app(settings: WeaverConfig | None = None) -> FastAPI:
         if not token:
             # Fail-closed either way: a money route is never open because its secret is
             # absent.  503 for the money pair, 500 for the existing auth-on path.
-            return JSONResponse(
-                status_code=503 if is_money_route else 500,
-                content={
-                    "detail": "Authentication is enabled but SECURITY_API_TOKEN is not configured",
-                },
+            return refuse(
+                "no API token configured (SECURITY_API_TOKEN unset)",
+                JSONResponse(
+                    status_code=503 if is_money_route else 500,
+                    content={
+                        "detail": "Authentication is enabled but SECURITY_API_TOKEN is not configured",
+                    },
+                ),
             )
 
         expected_header = security.api_key_header
@@ -438,10 +474,13 @@ def create_app(settings: WeaverConfig | None = None) -> FastAPI:
         if api_key_value == token or bearer_value == token:
             return await call_next(request)
 
-        return JSONResponse(
-            status_code=401,
-            content={"detail": "Unauthorized"},
-            headers={"WWW-Authenticate": "Bearer"},
+        return refuse(
+            "missing or wrong API key",
+            JSONResponse(
+                status_code=401,
+                content={"detail": "Unauthorized"},
+                headers={"WWW-Authenticate": "Bearer"},
+            ),
         )
 
     # Register routes
