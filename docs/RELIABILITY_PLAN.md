@@ -12,10 +12,9 @@
 > was argued, not a second authority.
 > 2026-11-30 fold: **370 lines left** (the completed Week-1/P2 work order, 108; three dated stage records,
 > 262) and the header's length-chain was cut to the few lines below. Nothing was dropped: the deletions are
-> Budget now `wc -l` = 487: **7 lines over the 480 declared on 2026-11-29.** S1b's §7 bullet was rewrapped
-> to the eight lines its pre-S1b text used (net zero, no fact dropped), so all of it is §6.1's perimeter
-> paragraph, which the owner's remote-device answer made false in three places. Measured after editing.
-> No sibling document.
+> Budget now `wc -l` = **484 — 4 over the 480 declared 2026-11-29.** §7's delivered prose is cut to each phase's
+> rule plus its pinning test; §5's dated baselines and §1's closed rows stay, on the reviewer's 2026-11-30 call
+> that they are the provenance behind §6's money rules. D-18's row is the growth the arithmetic did not foresee.
 ## 0. Locked Decisions
 
 | # | Decision | Given | Enforced by |
@@ -53,6 +52,7 @@ crypto client at `:212` is built and never used), so a broker-sourced crypto bar
 stay on Coinbase through S1–S4. It also makes `GET /api/v1/candles` a dead branch (§6). | Owner, 2026-11-30 |
 | D-16 | **Who picks and who closes.** The designated reviewer chooses the next increment and its boundary, `AGREE`s the written plan *before* code, checkpoints during the work, and signs the finished result. A PR may be opened without asking. **Merge is the owner's decision and is put to him only after that sign-off.** Under D-7's substitution the named bias travels with the substitute — over-engineering and over-defence is its known failure mode, the author's and the reviewer's too: additions need proof, deletions and factual corrections are taken. Names who holds D-5; changes nothing in D-5 or D-7. | Owner, 2026-11-30 | §7's phase entries; the PR→merge order |
 | D-17 | **`main` is protected, and it was not parked to S5 after all.** Required PR, enforced on administrators, force-push and branch deletion blocked, **zero required approvals so the owner is never locked out of his own repo**. The reviewer waived this until S5 (money control, not hygiene) and the owner overrode the waiver the same day S1 merged. Status read back from the API: `pr_required=true`, `enforce_admins=true`, `allow_deletions=false`. **Not tested**: that a direct push is actually refused — testing it means pushing at the protected branch. | Owner, 2026-11-30 (overriding the reviewer's waiver) | GitHub, not this repo's files — which is exactly why it is recorded here. **Residual, stated so nobody over-reads it**: zero required approvals plus an admin token means it stops accidents (direct push, force-push, deletion), not a determined holder of this repo's token — the money control at S5 remains the machine the agent cannot reach |
+| D-18 | **One `dev`, one `main`; `main` only ever receives merges from `dev`.** The owner's words 2026-11-30: "就一个main一个dev main只能从dev合 dev也不能直接编辑必须worktree pr进去。 dev没问题了不定期推进main作为稳定发布" — so `dev` is the daily line and `main` is a stable release, promotion is irregular and his, and **neither branch is edited directly**: work in a worktree, land by PR. He added "也可以有固定的cicd流程啥的" as a possibility, not a requirement, so nothing was built for it; what exists already runs on PRs into both. |
 
 ## 1. Verified Defect Index
 
@@ -401,8 +401,10 @@ Three things the owner's 2026-11-30 answer made true, replacing what this paragr
 `0.0.0.0` bind (`config.py:146`) is **intended**, because the box serves his phone and a second machine;
 the backend's caller **is the proxy**, so per-caller identity does not exist and must not be faked by
 reading `X-Forwarded-For` — whoever can open the UI can press the buttons, which is acceptable for paper
-and is why funded money needs TLS and a real login on the UI host (S5); and S5's machine is **his own
-server**, stated as a shape only — no host, no path, nothing reachable written into this repo.
+and is why funded money needs TLS and a real login on the UI host (S5); S5's machine is **his own server**,
+stated as a shape only — no host, no path, nothing reachable written into this repo. Two read-side facts ride
+with it: the SSE bridge's `subscribe` is **unfiltered**, so a type added later reaches the browser by default
+and must be chosen knowingly; and `/events/stream` sits **outside the S1b gate** on purpose, at S5's auth-on.
 
 ### 6.2 Market data
 
@@ -439,24 +441,19 @@ Names are `S1…S6` here; the file's other vocabulary is `D*/P*/G*/F-*` (§0–�
 existing stages; **S6 is not a stage of this plan, so D-10 stands unchanged** — going funded remains the
 owner's act.
 
-- **S1 — an order a strategy decided actually goes out.** The runner mints a deterministic 36-char
-  `client_order_id` (`(run_id, ts, index, symbol)`), the consumer takes `run_id` from the envelope and
-  requires that id, crypto's default `time_in_force` becomes the GTC the paper lane proves, and the HTTP
-  door refuses an over-long id instead of failing after the broker accepted it. End-to-end from the real
-  producer: `tests/integration/veda/test_paper_order_end_to_end.py`. *(Not here: persist-before-submit —
-  §3 rules re-delivery out, dispatch fires once per append (`events/log.py:331,356`) and nothing replays;
-  startup adoption is S5. The caller-pin test belongs to the door work, not to S1.)*
-- **S1b — flatten exists, is wired, and cannot be reached by a stranger.** Landed 2026-11-30. `run.StopRequested`
-  had **no consumer at all** (`STOP_RUN` did nothing); `RunManager` consumes it now, on a manager-level task — never
-  inline, because an inline stop cancels the clock task it stands in (`clock/base.py:94-105`, `:146-161`). One broker
-  call, `close_all_positions`, in the live/paper stop branch only — never in the shared cleanup a backtest also
-  walks (`test_a_backtest_stop_sends_no_broker_call` is the pin) — and `cancel_all_orders` deleted so two calls
-  cannot ship. The gate is **token-only, always on, fail-closed**, in the one middleware that already decides, and
-  the key rides in the proxy, never in the browser. **Loopback appeared in this bullet and was withdrawn:** every
-  serving shape proxies, so the peer address *is* the proxy — a rule my proxy satisfies for everyone is not a control.
-- **S2 — it feeds itself and cannot hide.** Bar refresh without a human; a liveness line whose fourth
-  number is **refusals since the last heartbeat + last reason** (no heartbeat exists in `src/` today — this
-  is new work, not an extension); every emitted event consumed or deleted.
+- **S1 — landed 2026-11-29: an order a strategy decided actually goes out.** The runner mints a
+  deterministic 36-char `client_order_id`, the consumer takes `run_id` from the envelope, the door refuses an
+  over-long id instead of failing after the broker accepted it.
+- **S1b — landed 2026-11-30: flatten exists, is wired, and cannot be reached by a stranger.**
+  `run.StopRequested` had **no consumer at all**; `RunManager` consumes it now, on a manager-level task because
+  an inline stop cancels the clock task it stands in. One `close_all_positions`, live/paper only —
+  `test_a_backtest_stop_sends_no_broker_call` is the pin. Gate token-only, always on, fail-closed, the key in
+  the proxy and never in the browser; **loopback was withdrawn as a credential here** — every serving shape
+  proxies, so the peer address *is* the proxy.
+- **S2 — landed 2026-11-30: it feeds itself and cannot hide.** Bars arrive with no human through the one path
+  that already existed (`scripts/ingest_bars.py` → `veda/ingest.ingest`), on a tick for the pairs run records
+  declare; refusals are counted by the door that refused, and liveness is a log line, not a drip into every
+  browser — 14 emitted-nowhere constants gone, `run.Heartbeat` among them (`test_liveness.py` is the proof).
 - **S3 — it can be limited.** First item: **refuse a second concurrent live/paper run** — five lines at
   `run_manager.py:475-483`, which today checks only its own run while every run shares one broker account
   (`glados/app.py:186-196`). **This is a rail until per-run budgets exist (§6), not the design's answer to
