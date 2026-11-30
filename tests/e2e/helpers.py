@@ -20,6 +20,10 @@ class E2EApiClient:
     def __init__(self, base_url: str = API_BASE_URL) -> None:
         self.base_url = base_url.rstrip("/")
         self.session = requests.Session()
+        # start/stop are gated regardless of environment (S1b); empty token -> 503.
+        token = os.environ.get("E2E_API_TOKEN", "")
+        if token:
+            self.session.headers["X-API-Key"] = token
 
     def healthz(self) -> dict[str, Any]:
         r = self.session.get(f"{self.base_url}/healthz", timeout=5)

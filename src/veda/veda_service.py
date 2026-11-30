@@ -447,6 +447,10 @@ class VedaService:
         )
         await self.place_order(intent)
 
+    async def flatten_all(self) -> None:
+        """One broker call: positions closed, orders cancelled."""
+        await self._adapter.close_all_positions()
+
     async def handle_cancel_order(self, envelope: Envelope) -> None:
         """Handle live.CancelOrder event."""
         client_order_id = envelope.payload["client_order_id"]

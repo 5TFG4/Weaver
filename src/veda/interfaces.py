@@ -126,6 +126,15 @@ class ExchangeAdapter(ABC):
         """
 
     @abstractmethod
+    async def close_all_positions(self) -> None:
+        """Flatten every position and cancel open orders, in one broker call.
+
+        No symbol, no side: the venue decides what is open.  An adapter that cannot
+        flatten must raise, never report a flat account (§6.1).
+        """
+        ...
+
+    @abstractmethod
     async def cancel_order(self, exchange_order_id: str) -> bool:
         """
         Cancel an order.

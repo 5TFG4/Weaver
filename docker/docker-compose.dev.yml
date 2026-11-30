@@ -12,6 +12,8 @@ services:
       # No /etc/timezone bind-mount: runc fails to mount it, so the container dies before the app starts (F-27)
       - /etc/localtime:/etc/localtime:ro
     environment:
+      # Same secret the proxy injects; without it the two money routes fail closed.
+      - SECURITY_API_TOKEN=${SECURITY_API_TOKEN:-}
       - DB_URL=postgresql+asyncpg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db_dev:5432/${POSTGRES_DB}
       - ALPACA_PAPER_API_KEY=${ALPACA_PAPER_API_KEY}
       - ALPACA_PAPER_API_SECRET=${ALPACA_PAPER_API_SECRET}
@@ -37,6 +39,9 @@ services:
       - /etc/localtime:/etc/localtime:ro
     environment:
       - API_PROXY_TARGET=http://backend_dev:8000
+      # The dev proxy holds the key exactly like nginx does in prod, so Start/Stop
+      # work in the stack the operator uses every day instead of answering 503.
+      - WEAVER_API_TOKEN=${SECURITY_API_TOKEN:-}
     depends_on:
       - backend_dev
     working_dir: /weaver/haro

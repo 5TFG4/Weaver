@@ -16,6 +16,7 @@ services:
       - ALPACA_PAPER_API_KEY=${ALPACA_PAPER_API_KEY}
       - ALPACA_PAPER_API_SECRET=${ALPACA_PAPER_API_SECRET}
       - ALPACA_PAPER_BASE_URL=${ALPACA_PAPER_BASE_URL}
+      - SECURITY_API_TOKEN=${SECURITY_API_TOKEN}
     depends_on:
       db:
         condition: service_healthy
@@ -31,6 +32,12 @@ services:
     volumes:
       # No /etc/timezone bind-mount: runc fails to mount it, so the container dies before the app starts (F-27)
       - /etc/localtime:/etc/localtime:ro
+    environment:
+      # The proxy holds the money key; the browser never sees it.  Read from the same
+      # SECURITY_API_TOKEN the backend authenticates against, so one secret is one secret.
+      WEAVER_API_TOKEN: ${SECURITY_API_TOKEN:-}
+      # Substitute only ${WEAVER_*}: nginx's own $host/$remote_addr/$scheme must survive.
+      NGINX_ENVSUBST_FILTER: ^WEAVER_
     depends_on:
       - backend
 

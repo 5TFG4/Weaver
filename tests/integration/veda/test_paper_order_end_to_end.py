@@ -110,6 +110,7 @@ class RecordingAdapter(ExchangeAdapter):
 
     def __init__(self) -> None:
         self.submitted: list[OrderIntent] = []
+        self.flatten_calls = 0
         self.accepted_ids: list[str] = []
         self._connected = False
 
@@ -141,6 +142,11 @@ class RecordingAdapter(ExchangeAdapter):
             "installed too late (a real AlpacaAdapter would have dialed here) or this "
             "gate grew a dependency it should not have."
         )
+
+    async def close_all_positions(self) -> None:
+        """Recorded, not simulated: the S1 gate is about the order path, and a flatten
+        that appeared here would be a different increment's business."""
+        self.flatten_calls += 1
 
     async def cancel_order(self, exchange_order_id: str) -> bool:
         self._not_on_this_path("cancel_order")

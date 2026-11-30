@@ -51,7 +51,9 @@ def test_weaver_entrypoint_exists() -> None:
 
 def test_nginx_conf_proxies_api() -> None:
     """Nginx config must proxy /api/ to backend."""
-    nginx_path = _repo_root() / "docker" / "frontend" / "nginx.conf"
+    # S1b: the file became an nginx:alpine envsubst template so the proxy can inject the
+    # API key, and the release smoke follows it — the contract is the shape, not the name.
+    nginx_path = _repo_root() / "docker" / "frontend" / "nginx.conf.template"
     content = nginx_path.read_text(encoding="utf-8")
 
     assert "proxy_pass http://backend:8000" in content
