@@ -1,0 +1,77 @@
+#!/usr/bin/env python3
+"""Read the venue's own view of the account, read-only.
+
+The checks in ``paper_run.py`` compare *our books* against *the venue's books*, and the only honest
+source for the second one is the venue itself. This helper exists so the driver never has to guess:
+it prints positions and open orders as JSON, and it never calls anything that changes state — not
+``close_position``, not ``close_all_positions``, not a cancel. The account-wide cleanup belongs to
+the adapter lane's teardown and that lane is not allowed to run alongside a paper run (D-13), so
+this file must stay incapable of it.
+
+Usage: venue_snapshot.py            # positions + open orders
+       venue_snapshot.py <symbol>   # one symbol only
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+from typing import Any
+
+from alpaca.trading.client import TradingClient  # type: ignore[import-untyped]
+
+
+def _dump(value: Any) -> Any:
+    """JSON-safe view of a SDK object: qty/price arrive as Decimal-ish."""
+    if hasattr(value, "model_dump"):
+        return value.model_dump(mode="json")
+    return str(value)
+
+
+def main() -> int:
+    api_key = os.environ["ALPACA_PAPER_API_KEY"]
+    api_secret = os.environ["ALPACA_PAPER_API_SECRET"]
+    only = sys.argv[1] if len(sys.argv) > 1 else None
+
+    client = TradingClient(api_key=api_key, secret_key=api_secret, paper=True)
+    positions = [_dump(p) for p in client.get_all_positions()]
+    orders = [_dump(o) for o in client.get_orders()]
+    if only is not None:
+        positions = [p for p in positions if p.get("symbol") == only]
+        orders = [o for o in orders if o.get("symbol") == only]
+
+    print(
+        json.dumps(
+            {
+                "positions": [
+                    {
+                        "symbol": p.get("symbol"),
+                        "qty": str(p.get("qty")),
+                        "side": p.get("side"),
+                        "unrealized_pl": str(p.get("unrealized_pl")),
+                    }
+                    for p in positions
+                ],
+                "open_orders": [
+                    {
+                        "id": str(o.get("id")),
+                        "client_order_id": o.get("client_order_id"),
+                        "symbol": o.get("symbol"),
+                        "side": o.get("side"),
+                        "status": o.get("status"),
+                        "qty": str(o.get("qty")),
+                    }
+                    for o in orders
+                    if o.get("status")
+                    not in ("filled", "canceled", "cancelled", "expired", "rejected")
+                ],
+            },
+            indent=2,
+        )
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
