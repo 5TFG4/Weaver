@@ -233,10 +233,13 @@ async def test_a_flatten_refuses_when_the_account_holds_the_other_side(
 
 
 async def test_a_second_flatten_press_closes_once(weaver: WeaverHarness) -> None:
-    """Two presses are one close. The second meets the venue's "no position" and says so.
+    """Two presses are one close, because the first one is written down.
 
     This replaces the old "a repeated stop flattens once": a stop no longer flattens, so the idempotency
-    that matters is the one on the button that does.
+    that matters is on the button that does. The reason the second press is harmless is **not** the venue
+    running out of position to report — it is the close request the first press recorded, which the next
+    derivation subtracts. The case keeps one symbol and no second owner so it says exactly that much; the
+    shared-symbol case beside it is the one that would hurt.
     """
     run = await weaver.create_run(RunMode.PAPER, SilentStrategy())
     await weaver.start(run.id)
@@ -250,8 +253,8 @@ async def test_a_second_flatten_press_closes_once(weaver: WeaverHarness) -> None
         f"the two presses returned {first.status_code} and {second.status_code}"
     )
     assert len(weaver.adapter.closes) == 1, (
-        f"the venue was asked to close {len(weaver.adapter.closes)} times: the books still show this run "
-        "long 3 because nothing rewrites history, so the second press has to stop at the venue's answer"
+        f"the venue was asked to close {len(weaver.adapter.closes)} times: the first press's recorded "
+        "close request has to be subtracted from the second, and if it is not, this run just asked twice"
     )
     assert second.json()["close_requests"] == [], (
         f"the second press asked to close again: {second.json()['close_requests']}"

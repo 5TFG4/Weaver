@@ -182,7 +182,7 @@ class RecordingAdapter(ExchangeAdapter):
             status=OrderStatus.ACCEPTED,
         )
 
-    async def close_position(self, symbol: str, qty: Decimal) -> None:
+    async def close_position(self, symbol: str, qty: Decimal) -> str:
         """The per-run exit door (D-21): recorded with its size, never dialed."""
         self.calls.append("close_position")
         self.closes.append((symbol, qty))

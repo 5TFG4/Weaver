@@ -12,9 +12,8 @@
 > was argued, not a second authority.
 > 2026-11-30 fold: **370 lines left** (the completed Week-1/P2 work order, 108; three dated stage records,
 > 262) and the header's length-chain was cut to the few lines below. Nothing was dropped: the deletions are
-> Budget now `wc -l` = **486 — 6 over the 480 declared 2026-11-29.** §7's delivered prose is cut to each phase's
-> rule plus its pinning test; §5's dated baselines and §1's closed rows stay, on the reviewer's 2026-11-30 call
-> that they are the provenance behind §6's money rules. D-18 through D-22 — the owner's own rulings of 2026-11-30 — are the growth the arithmetic did not foresee, and a ruling is not trimmed to meet a number.
+> Budget now `wc -l` = **484 — 4 over the 480 declared 2026-11-29.** §7's delivered prose is cut to each phase's rule plus its pinning test; §5's dated baselines and §1's closed rows stay, on the reviewer's 2026-11-30 call that they are the provenance behind §6's money rules.
+> The growth is D-18 through D-22 — the owner's own rulings of 2026-11-30, recorded the day he gave them — and a ruling is not trimmed to meet a number.
 ## 0. Locked Decisions
 
 | # | Decision | Given | Enforced by |
@@ -56,7 +55,7 @@ stay on Coinbase through S1–S4. It also makes `GET /api/v1/candles` a dead bra
 | D-19 | **Deployment topology is undecided, so no design may assume co-location.** Two backend processes sharing one broker account is therefore not designed for, and it is not what S3-a's rail was built against — that rail is single-process by design, stated in `start()`'s docstring. | Owner, 2026-11-30 (this session), asked which machine runs the box and which branch it follows: "可能会放在一个机器上？也可能不会是一个机器？不好说 看情况" | **No new code may read a local file, a loopback address, or "the same host" as a control.** The open question has a named home so it does not rot: which branch a machine follows is settled at `main` promotion (D-18) and at S5, whose job is "runs where the agent cannot reach". |
 | D-20 | **Concurrency is a requirement; the S3-a refusal is retired.** Each run selects **one of the deployed paper accounts**, and selecting the same account twice is **human error, deliberately not interlocked**. Retires: S3-a's refusal of a second live/paper start (code deleted, `ConcurrentRunError` gone). Does not retire: §6's per-run budget question, or D-15's open limit-setter ruling. | Owner, 2026-11-30 (this session): "并发啊 肯定并发" / "凭什么跑实盘的时候我后面不能回测别的东西"; on duplicate accounts: "如果选重了先不管 出问题了算human error吧" | `tests/integration/glados/test_concurrency_allowed.py` pins the half he stated aloud (a backtest beside a trading run); **F-40's fix is the prerequisite** for two runs holding one account safely; per-run account selection is not built and arrives with its own plan. |
 | D-21 | **Stop does not touch the account; flattening is its own deliberate act, reachable at the run.** Stop stops placing orders, cancels **that run's own** working orders and tears the loop down; it leaves every position where it is, because the account outlives every run and a restart must not market-liquidate a hold at whatever price the loop exited at. ``POST /runs/{id}/flatten`` closes only the symbols that run opened, at that run's own size; ``close_all_positions`` left ``ExchangeAdapter`` so production has no route to an account-wide liquidator. | Owner, 2026-11-30 (this session): "stop就一定要平仓吗？这合理吗？…这是个持续存在的账户呀 paper和实际账户都是实际持续存在的 我感觉stop清仓很奇怪", and on the shape: "肯定是只平自己" | ``test_flatten.py``'s "a stop sends no position call at all" (pressed twice) and ``test_flatten_per_run.py`` (six cases: closes its own symbol only, refuses on opposite sides, two presses one close, cancels its own order, 409 for backtest/unstarted, no key no close); ``compose-smoke.sh`` gates the new door (404 through nginx, 401 direct) |
-| D-22 | **No per-order cap, no exposure cap, no daily-loss stop, no hard stop: the owner rejects the whole limits increment.** Asked which number he could state from memory — one order's maximum size, all positions combined, the daily loss at which new orders stop, and which clock defines a day — he called the questions themselves wrong, twice, and stopped answering. Nothing in ``src/`` carries a limit knob and none is to be built "for later". | Owner, 2026-11-30 (this session): "这他妈的要限额个屁啊", "第一性原则 确保astra也遵守ok？", and on the third question "和前面一样 我都不想打字了" | §7's S3 entry reads as closed rather than pending, and the reviewer's own next-increment proposal (limits and a hard stop, one shared risk function) was withdrawn in the same session. A future request must come from him, with a number he can say out loud. |
+| D-22 | **No per-order cap, no exposure cap, no daily-loss stop, no hard stop: the owner rejects the whole limits increment.** Asked which number he could state from memory — one order's maximum size, all positions combined, the daily loss at which new orders stop, and which clock defines a day — he called the questions themselves wrong, twice, and stopped answering. Nothing in ``src/`` carries a limit knob and none is to be built "for later". | Owner, 2026-11-30 (this session): "这他妈的要限额个屁啊", "第一性原则 确保astra也遵守ok？", and on the third question "和前面一样 我都不想打字了" | §7's S3 entry reads as closed rather than pending, and the reviewer's own next-increment proposal (limits and a hard stop, one shared risk function) was withdrawn in the same session. Any future change to that is his to ask for. |
 
 ## 1. Verified Defect Index
 
@@ -458,10 +457,9 @@ owner's act.
   that already existed (`scripts/ingest_bars.py` → `veda/ingest.ingest`), on a tick for the pairs run records
   declare; refusals are counted by the door that refused, and liveness is a log line, not a drip into every
   browser — 14 emitted-nowhere constants gone, `run.Heartbeat` among them (`test_liveness.py` is the proof).
-- **S3 — it can be limited.** **S3-a's refusal landed and was retired the same day (D-20). S3-b moved the flatten off
-  Stop (D-21), then closed the gap it left: a flatten records the close it asked for, so a second press of the same run's
-  button cannot take another run's holding of the same symbol.** The caps and the hard stop this phase also meant are
-  **rejected outright by the owner (D-22)**; nothing carries a limit knob. A kill switch stays named, unbuilt, in neither.
+- **S3 — it can be limited.** **S3-b moved the flatten off Stop (D-21) and then closed the gap that left: a flatten
+  records the close it asked for, so a second press of the same run's button cannot take another run's holding of the same
+  symbol.** What else this phase meant by "limited" the owner rejected outright (D-22): no limit knob anywhere, kill switch still unbuilt.
 - **S4 — it can be believed.** One unattended paper day with orders and fills readable from rows that
   already exist, plus a replay; the same strategy making the same **decisions** in backtest and on paper.
   Acceptance includes the flatten rehearsed on paper.
