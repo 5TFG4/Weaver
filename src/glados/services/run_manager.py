@@ -27,7 +27,7 @@ from src.events.types import RunEvents
 from src.glados.clock.backtest import BacktestClock
 from src.glados.clock.base import BaseClock, ClockTick
 from src.glados.clock.realtime import RealtimeClock
-from src.glados.exceptions import ConcurrentRunError, RunNotFoundError, RunNotStartableError
+from src.glados.exceptions import RunNotFoundError, RunNotStartableError
 from src.glados.schemas import RunCreate, RunMode, RunStatus
 from src.glados.task_utils import drain_pending_tasks, spawn_tracked_task
 from src.greta.greta_service import GretaService
@@ -40,11 +40,6 @@ from src.walle.repositories.result_repository import ResultRepository
 from src.walle.repositories.run_repository import RunRepository
 
 logger = logging.getLogger(__name__)
-
-# The modes that trade: every one of them shares the process's single ``VedaService`` and adapter
-# (``src/glados/app.py:186-196``), so at most one may run at a time. BACKTEST is absent on purpose — it never
-# reaches a broker, which ``test_one_live_run.py::test_a_backtest_may_still_start_...`` pins.
-_BROKER_MODES = frozenset({RunMode.LIVE, RunMode.PAPER})
 
 if TYPE_CHECKING:
     from src.veda import VedaService
@@ -467,9 +462,7 @@ class RunManager:
         3. Run clock to completion (synchronous)
         4. Return completed run
 
-        For LIVE/PAPER mode: refused while another live/paper run holds the broker account
-        Single-process by design: the check reads this process's registry, so a second backend process
-        sharing one broker account is not what it guards against (D-19: the topology is the owner's to settle).
+        For LIVE/PAPER mode: (not yet implemented)
         1. Create StrategyRunner, RealtimeClock
         2. Start async execution
 
@@ -482,7 +475,6 @@ class RunManager:
         Raises:
             RunNotFoundError: If run doesn't exist
             RunNotStartableError: If run is not in PENDING status
-            ConcurrentRunError: If another live/paper run is already trading on the account
         """
         async with self._get_run_lock(run_id):
             run = self._runs.get(run_id)
@@ -492,22 +484,6 @@ class RunManager:
             # Only start if pending
             if run.status != RunStatus.PENDING:
                 raise RunNotStartableError(run_id, run.status.value)
-
-            # The scan and the write below have no await between them, so one loop turn cannot let two
-            # starts both through; the per-run lock above is not what makes that true, and
-            # test_one_live_run.py::test_two_starts_at_one_instant... is the pin. One backend process, one
-            # account is the deployment as designed — a second process would not see this dict.
-            if run.mode in _BROKER_MODES:
-                for other in self._runs.values():
-                    if (
-                        other.id != run_id
-                        and other.mode in _BROKER_MODES
-                        and other.status is RunStatus.RUNNING
-                    ):
-                        logger.warning(
-                            "start refused: %s is trading on the account %s needs", other.id, run_id
-                        )
-                        raise ConcurrentRunError(run_id, other.id, other.mode.value)
 
             run.status = RunStatus.RUNNING
             run.started_at = datetime.now(UTC)
