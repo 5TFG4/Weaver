@@ -12,9 +12,9 @@
 > was argued, not a second authority.
 > 2026-11-30 fold: **370 lines left** (the completed Week-1/P2 work order, 108; three dated stage records,
 > 262) and the header's length-chain was cut to the few lines below. Nothing was dropped: the deletions are
-> named in §8. **Budget now `wc -l` = 480** (+42 on 2026-11-29, the D-15 scope revision the owner ruled and the
-> reviewer approved — an increase, taken under the same clause the stage records used, not a quiet overage;
-> §5's dated D0/D3/D4 baselines are the standing candidate to pay it back, ~70 lines, owner's call.)
+> Budget now `wc -l` = 481: **one line over the 480 declared on 2026-11-29**, and the one line is
+> D-16 — the owner's 2026-11-30 workflow ruling, stated as a row. §5's duplicate no-`DB_URL` counts
+> went out (F-14 carries its own copy), which saves words but not a line.
 > No sibling document.
 ## 0. Locked Decisions
 
@@ -41,6 +41,7 @@
 | D-5 | No change lands without: 方案 → 计划 → external review of both → change → review of the diff; checkpoint review at stage boundaries. **A reviewer that does not answer is not approval.** | Owner, 2026-11-28 | `Reviewed-by: <reviewer> <verdict> <path>` in each commit message; stage verdicts in §5. Gate route is `claude-relay/claude-opus-5-5`, substituted by `openai-codex/gpt-6-astra` while that route is down — and additions from the substitute are treated as new requirements needing their own proof, because its bias is over-engineering |
 | D-14 | **Crypto first; stocks are a later extension under the same rules.** Ruled by the owner 2026-11-30 
 | D-15 | **The negative list is a scope statement, not a prohibition.** Multi-user and low-latency are out 
+| D-16 | **Who picks and who closes.** The designated reviewer chooses the next increment and its boundary, `AGREE`s the written plan *before* code, checkpoints during the work, and signs the finished result. A PR may be opened without asking. **Merge is the owner's decision and is put to him only after that sign-off.** Under D-7's substitution the named bias travels with the substitute — over-engineering and over-defence is its known failure mode, the author's and the reviewer's too: additions need proof, deletions and factual corrections are taken. Names who holds D-5; changes nothing in D-5 or D-7. | Owner, 2026-11-30 | §7's phase entries; the PR→merge order |
 because each replaces the system's shape; custody, research, portfolio optimization and monitoring stay out 
 unchanged. Per-run budgets (no seam today — budget before parallelism), strategy-managed allocation, multiple 
 venues and multiple data sources are **later work**, each with its cost named in §6. Whether an out-of-process 
@@ -180,7 +181,7 @@ afterwards.**
 
 **D0, measured 2026-11-28** (uv CPython 3.13.11; throwaway `postgres:16` on `127.0.0.1:15599`, no
 volume, dev compose untouched): lint 0 · migrations 0 · `backend-test.sh` **3 failed / 1105 passed /
-6 skipped, 89.39%** (gate 80) · without `DB_URL` **11 failed / 949 passed / 61 skipped / 93 errors** ·
+6 skipped, 89.39%** (gate 80) ·
 frontend **202/202** + eslint clean. Skips need a real key; failures are F-21/F-22 — README's milestone
 log and `MILESTONE_PLAN.md` claim an **"all green" that is false**.
 
