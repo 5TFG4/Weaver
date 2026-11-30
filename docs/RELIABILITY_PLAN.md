@@ -41,7 +41,6 @@
 | D-5 | No change lands without: 方案 → 计划 → external review of both → change → review of the diff; checkpoint review at stage boundaries. **A reviewer that does not answer is not approval.** | Owner, 2026-11-28 | `Reviewed-by: <reviewer> <verdict> <path>` in each commit message; stage verdicts in §5. Gate route is `claude-relay/claude-opus-5-5`, substituted by `openai-codex/gpt-6-astra` while that route is down — and additions from the substitute are treated as new requirements needing their own proof, because its bias is over-engineering |
 | D-14 | **Crypto first; stocks are a later extension under the same rules.** Ruled by the owner 2026-11-30 
 | D-15 | **The negative list is a scope statement, not a prohibition.** Multi-user and low-latency are out 
-| D-16 | **Who picks and who closes.** The designated reviewer chooses the next increment and its boundary, `AGREE`s the written plan *before* code, checkpoints during the work, and signs the finished result. A PR may be opened without asking. **Merge is the owner's decision and is put to him only after that sign-off.** Under D-7's substitution the named bias travels with the substitute — over-engineering and over-defence is its known failure mode, the author's and the reviewer's too: additions need proof, deletions and factual corrections are taken. Names who holds D-5; changes nothing in D-5 or D-7. | Owner, 2026-11-30 | §7's phase entries; the PR→merge order |
 because each replaces the system's shape; custody, research, portfolio optimization and monitoring stay out 
 unchanged. Per-run budgets (no seam today — budget before parallelism), strategy-managed allocation, multiple 
 venues and multiple data sources are **later work**, each with its cost named in §6. Whether an out-of-process 
@@ -52,6 +51,7 @@ Measured consequences: a run may already declare only crypto (`ingest/canonical.
 `marvin/strategy_loader.py:85-92`); the broker's wired bar path is equities-only (`alpaca_adapter.py:526`, the 
 crypto client at `:212` is built and never used), so a broker-sourced crypto bar path is **work to do**, and bars 
 stay on Coinbase through S1–S4. It also makes `GET /api/v1/candles` a dead branch (§6). | Owner, 2026-11-30 |
+| D-16 | **Who picks and who closes.** The designated reviewer chooses the next increment and its boundary, `AGREE`s the written plan *before* code, checkpoints during the work, and signs the finished result. A PR may be opened without asking. **Merge is the owner's decision and is put to him only after that sign-off.** Under D-7's substitution the named bias travels with the substitute — over-engineering and over-defence is its known failure mode, the author's and the reviewer's too: additions need proof, deletions and factual corrections are taken. Names who holds D-5; changes nothing in D-5 or D-7. | Owner, 2026-11-30 | §7's phase entries; the PR→merge order |
 
 ## 1. Verified Defect Index
 
