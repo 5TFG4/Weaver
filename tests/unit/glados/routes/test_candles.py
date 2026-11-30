@@ -17,7 +17,7 @@ from unittest.mock import AsyncMock
 import pytest
 from fastapi.testclient import TestClient
 
-from src.veda.models import Bar
+from src.veda.exceptions import SourceUnavailable
 from src.walle.repositories.bar_repository import Bar as StoredBar
 
 
@@ -68,7 +68,6 @@ class TestCandlesEndpoint:
         series; this is the last door of that shape — a request with no serviceable
         source at all must not be answered with invented candles.
         """
-        client.app.state.veda_service = None
         client.app.state.bar_repository = None
 
         response = client.get("/api/v1/candles?symbol=BTC/USD&timeframe=1m")
@@ -94,7 +93,6 @@ class TestCandlesEndpoint:
         """Replaces ``test_returns_items_with_ohlcv``: the rows in the store are the answer."""
         first = _stored_bar(datetime(2024, 1, 15, 14, 30, tzinfo=UTC), "111.11")
         second = _stored_bar(datetime(2024, 1, 15, 14, 31, tzinfo=UTC), "222.22")
-        client.app.state.veda_service = None
         client.app.state.bar_repository = FakeBarRepository([first, second])  # type: ignore[assignment]
 
         response = client.get(
@@ -121,7 +119,6 @@ class TestCandlesEndpoint:
         """
         older = _stored_bar(datetime(2024, 1, 15, 14, 30, tzinfo=UTC), "111.11")
         newest = _stored_bar(datetime(2024, 1, 15, 14, 31, tzinfo=UTC), "222.22")
-        client.app.state.veda_service = None
         client.app.state.bar_repository = FakeBarRepository([older, newest])  # type: ignore[assignment]
 
         response = client.get(
@@ -159,7 +156,6 @@ class TestCandlesEndpoint:
         inside = _stored_bar(datetime(2024, 1, 15, 14, 32, tzinfo=UTC), "111.11")
         outside = _stored_bar(datetime(2024, 1, 15, 14, 20, tzinfo=UTC), "999.99")
         fake = FakeBarRepository([outside, inside])
-        client.app.state.veda_service = None
         client.app.state.bar_repository = fake  # type: ignore[assignment]
 
         response = client.get("/api/v1/candles?symbol=BTC/USD&timeframe=1m&limit=5")
@@ -177,77 +173,99 @@ class TestCandlesEndpoint:
         assert [item["close"] for item in data["items"]] == ["111.11"]
 
 
-def _make_bar(timestamp: datetime) -> Bar:
-    """Create a deterministic Veda bar."""
-    return Bar(
-        symbol="AAPL",
-        timestamp=timestamp,
-        open=Decimal("100.00"),
-        high=Decimal("101.00"),
-        low=Decimal("99.50"),
-        close=Decimal("100.50"),
-        volume=Decimal("1234.00"),
-        trade_count=25,
-        vwap=Decimal("100.20"),
-    )
+class TestCandlesStorePath:
+    """The door answers from the store, and from nothing else (F-41/D-14)."""
 
+    def test_newest_timestamp_is_the_newest_bar_not_the_last_row(self, client: TestClient) -> None:
+        """The age a response states must not depend on the order the store handed rows back.
 
-class TestCandlesVedaPath:
-    """M14: /candles should use real bars when VedaService is available."""
-
-    def test_uses_veda_service_when_available(self, client: TestClient) -> None:
-        """Explicit ranges should route to VedaService.get_bars()."""
-        mock_veda = AsyncMock()
-        start = datetime(2024, 1, 15, 14, 30, tzinfo=UTC)
-        end = datetime(2024, 1, 15, 14, 34, tzinfo=UTC)
-        # Deliberately descending: the age the response reports must not depend on the
-        # order a source happened to hand rows back in.
-        mock_veda.get_bars.return_value = [_make_bar(end), _make_bar(start)]
-        client.app.state.veda_service = mock_veda  # type: ignore[union-attr]
+        M14 pinned this through the broker call; the broker path is gone, so the same
+        claim is made of the store, which is the only source left.  The rows below are
+        deliberately descending, so ``items[-1]`` would name the *older* bar.
+        """
+        older = _stored_bar(datetime(2024, 1, 15, 14, 30, tzinfo=UTC), "111.11")
+        newest = _stored_bar(datetime(2024, 1, 15, 14, 31, tzinfo=UTC), "222.22")
+        client.app.state.bar_repository = FakeBarRepository([newest, older])  # type: ignore[assignment]
 
         response = client.get(
-            "/api/v1/candles?symbol=AAPL&timeframe=1m"
-            "&start=2024-01-15T14:30:00Z&end=2024-01-15T14:34:00Z&limit=5"
+            "/api/v1/candles?symbol=BTC/USD&timeframe=1m"
+            "&start=2024-01-15T14:29:00Z&end=2024-01-15T14:32:00Z&limit=10"
         )
 
         assert response.status_code == 200
         data = response.json()
-        assert data["items"][0]["symbol"] == "AAPL"
-        assert data["items"][0]["close"] == "100.50"
-        assert data["newest_timestamp"] == "2024-01-15T14:34:00Z"
-        mock_veda.get_bars.assert_awaited_once_with(
-            symbol="AAPL",
-            timeframe="1m",
-            start=start,
-            end=end,
-            limit=5,
+        assert [item["timestamp"] for item in data["items"]] == [
+            "2024-01-15T14:31:00Z",
+            "2024-01-15T14:30:00Z",
+        ], data
+        assert data["newest_timestamp"] == "2024-01-15T14:31:00Z"
+
+    def test_reads_the_store_even_with_a_broker_configured(self, client: TestClient) -> None:
+        """F-41 red-first: the door must not refuse while the bars sit in the table.
+
+        With a broker wired, this route asked *only* the live source and 503'd when it could not
+        answer (``routes/candles.py:136`` gated on ``veda_service is not None``). And the Alpaca bar
+        call cannot answer — F-41, three layers deep — so the store branch below it was unreachable
+        in exactly the deployment that has a broker configured. The door reported failure while the
+        candles were in the table it refused to look at.
+
+        Deleting that preference is the whole increment, and this test is the thing that has to go
+        green. The refusal below is the venue's own wording, quoted from a real press
+        (run 46521040357), not a stand-in.
+        """
+        stored = _stored_bar(datetime(2024, 1, 15, 14, 31, tzinfo=UTC), "111.11")
+        client.app.state.bar_repository = FakeBarRepository([stored])  # type: ignore[assignment]
+
+        broker = AsyncMock()
+        broker.get_bars.side_effect = SourceUnavailable(
+            "Alpaca stock bar request for 'BTC/USD' failed: TypeError: get_stock_bars() got an "
+            "unexpected keyword argument 'symbol_or_symbols'"
         )
+        client.app.state.veda_service = broker  # type: ignore[assignment]
+
+        response = client.get(
+            "/api/v1/candles?symbol=BTC/USD&timeframe=1m"
+            "&start=2024-01-15T14:30:00Z&end=2024-01-15T14:32:00Z&limit=10"
+        )
+
+        assert response.status_code == 200, response.text
+        data = response.json()
+        assert [item["close"] for item in data["items"]] == ["111.11"], data
+        # `awaited` is not an attribute AsyncMock has — reading it builds a truthy child mock, so
+        # the assertion below would pass for a door that did call the broker. `assert_not_awaited` is
+        # the API that actually consults `await_count`.
+        broker.get_bars.assert_not_awaited()
 
     def test_derives_deterministic_window_when_start_omitted(
         self,
         client: TestClient,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        """No-start requests should derive a stable real-data window."""
+        """No-start requests derive a stable window, and that window is what the store is asked.
+
+        M14 asserted the derived window on the broker call; the broker path is gone
+        (F-41/D-14), so the derivation is asserted where the window now lands — the
+        request handed to the stored-bar source.
+        """
         from src.glados.routes import candles as candles_route
 
         fixed_now = datetime(2024, 1, 15, 14, 34, 27, tzinfo=UTC)
         monkeypatch.setattr(candles_route, "_utc_now", lambda: fixed_now)
 
-        mock_veda = AsyncMock()
-        mock_veda.get_bars.return_value = []
-        client.app.state.veda_service = mock_veda  # type: ignore[union-attr]
+        fake = FakeBarRepository([])
+        client.app.state.bar_repository = fake  # type: ignore[assignment]
 
-        response = client.get("/api/v1/candles?symbol=AAPL&timeframe=1m&limit=5")
+        response = client.get("/api/v1/candles?symbol=BTC/USD&timeframe=1m&limit=5")
 
         assert response.status_code == 200
-        mock_veda.get_bars.assert_awaited_once_with(
-            symbol="AAPL",
-            timeframe="1m",
-            start=datetime(2024, 1, 15, 14, 30, tzinfo=UTC),
-            end=datetime(2024, 1, 15, 14, 34, tzinfo=UTC),
-            limit=5,
-        )
+        assert fake.calls == [
+            {
+                "symbol": "BTC/USD",
+                "timeframe": "1m",
+                "start": datetime(2024, 1, 15, 14, 30, tzinfo=UTC),
+                "end": datetime(2024, 1, 15, 14, 34, tzinfo=UTC),
+            }
+        ], fake.calls
 
     def test_stored_bars_answer_when_no_live_source_is_configured(self, client: TestClient) -> None:
         """Replaces ``test_falls_back_to_mock_when_veda_is_absent``.
@@ -259,7 +277,6 @@ class TestCandlesVedaPath:
         base = datetime(2024, 1, 15, 14, 30, tzinfo=UTC)
         stored = [_stored_bar(base + timedelta(minutes=i), str(100 + i)) for i in range(3)]
         fake = FakeBarRepository(stored)
-        client.app.state.veda_service = None
         client.app.state.bar_repository = fake  # type: ignore[assignment]
 
         response = client.get(

@@ -9,7 +9,7 @@ MVP-6: AlpacaAdapter (Paper Trading)
 
 from __future__ import annotations
 
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from decimal import Decimal
 from unittest.mock import AsyncMock, MagicMock, create_autospec, patch
 from uuid import uuid4
@@ -390,7 +390,6 @@ class TestAlpacaAdapterMarketData:
         mock_bar.volume = 1000000
         mock_bar.trade_count = 5000
         mock_bar.vwap = 150.5
-        mock.get_stock_bars = MagicMock(return_value={"AAPL": [mock_bar]})
         mock.get_stock_latest_bar = MagicMock(return_value={"AAPL": mock_bar})
 
         # Mock quote
@@ -413,25 +412,6 @@ class TestAlpacaAdapterMarketData:
         mock.get_stock_latest_trade = MagicMock(return_value={"AAPL": mock_trade})
 
         return mock
-
-    async def test_get_bars_returns_list(self, mock_data_client: MagicMock) -> None:
-        """get_bars returns list of Bar."""
-        from src.veda.adapters.alpaca_adapter import AlpacaAdapter
-        from src.veda.models import Bar
-
-        adapter = AlpacaAdapter(
-            api_key="test-key",
-            api_secret="test-secret",
-            paper=True,
-        )
-        adapter._stock_data_client = mock_data_client
-
-        start = datetime.now(UTC) - timedelta(days=1)
-        result = await adapter.get_bars("AAPL", "1h", start)
-
-        assert isinstance(result, list)
-        assert len(result) >= 1
-        assert isinstance(result[0], Bar)
 
     async def test_get_latest_bar_returns_bar(self, mock_data_client: MagicMock) -> None:
         """get_latest_bar returns Bar."""

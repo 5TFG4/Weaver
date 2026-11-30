@@ -158,10 +158,6 @@ class TestExchangeAdapterInterface:
         """ExchangeAdapter should define get_position."""
         assert hasattr(ExchangeAdapter, "get_position")
 
-    def test_has_get_bars_method(self) -> None:
-        """ExchangeAdapter should define get_bars."""
-        assert hasattr(ExchangeAdapter, "get_bars")
-
     def test_has_get_latest_bar_method(self) -> None:
         """ExchangeAdapter should define get_latest_bar."""
         assert hasattr(ExchangeAdapter, "get_latest_bar")
@@ -217,9 +213,6 @@ class ConcreteAdapter(ExchangeAdapter):
 
     async def get_position(self, symbol):
         return None
-
-    async def get_bars(self, symbol, timeframe, start, end=None, limit=None):
-        return []
 
     async def get_latest_bar(self, symbol):
         return None

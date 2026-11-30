@@ -16,29 +16,6 @@ import pytest
 
 
 @dataclass
-class MockBar:
-    """Mock OHLCV bar data."""
-
-    timestamp: datetime
-    open: Decimal
-    high: Decimal
-    low: Decimal
-    close: Decimal
-    volume: Decimal
-
-    def to_dict(self) -> dict[str, Any]:
-        """Convert to API response format."""
-        return {
-            "t": self.timestamp.isoformat(),
-            "o": float(self.open),
-            "h": float(self.high),
-            "l": float(self.low),
-            "c": float(self.close),
-            "v": float(self.volume),
-        }
-
-
-@dataclass
 class MockOrder:
     """Mock order data."""
 
@@ -102,14 +79,12 @@ class AlpacaMockBuilder:
         with respx.mock:
             builder = AlpacaMockBuilder()
             builder.with_account(cash=Decimal("50000"))
-            builder.with_bars("AAPL", [...])
 
             # Make API calls - they will use mock responses
     """
 
     def __init__(self) -> None:
         self._account = MockAccount()
-        self._bars: dict[str, list[MockBar]] = {}
         self._orders: dict[str, MockOrder] = {}
         self._next_order_responses: list[MockOrder] = []
 
@@ -128,11 +103,6 @@ class AlpacaMockBuilder:
             self._account.buying_power = buying_power
         return self
 
-    def with_bars(self, symbol: str, bars: list[MockBar]) -> AlpacaMockBuilder:
-        """Configure bar data for a symbol."""
-        self._bars[symbol] = bars
-        return self
-
     def with_order_response(self, order: MockOrder) -> AlpacaMockBuilder:
         """Queue an order response for the next order submission."""
         self._next_order_responses.append(order)
@@ -141,13 +111,6 @@ class AlpacaMockBuilder:
     def get_account_response(self) -> dict[str, Any]:
         """Get the mock account response."""
         return self._account.to_dict()
-
-    def get_bars_response(self, symbol: str) -> dict[str, Any]:
-        """Get the mock bars response for a symbol."""
-        bars = self._bars.get(symbol, [])
-        return {
-            "bars": {symbol: [bar.to_dict() for bar in bars]},
-        }
 
     def get_next_order_response(self) -> dict[str, Any] | None:
         """Get and consume the next queued order response."""
@@ -171,35 +134,3 @@ def mock_account() -> MockAccount:
 def alpaca_mock_builder() -> AlpacaMockBuilder:
     """Provide an Alpaca mock builder."""
     return AlpacaMockBuilder()
-
-
-@pytest.fixture
-def sample_bars() -> list[MockBar]:
-    """Provide sample bar data for testing."""
-    base_time = datetime(2024, 1, 15, 9, 30, tzinfo=UTC)
-    return [
-        MockBar(
-            timestamp=base_time,
-            open=Decimal("150.00"),
-            high=Decimal("151.00"),
-            low=Decimal("149.50"),
-            close=Decimal("150.50"),
-            volume=Decimal("1000000"),
-        ),
-        MockBar(
-            timestamp=base_time.replace(minute=31),
-            open=Decimal("150.50"),
-            high=Decimal("152.00"),
-            low=Decimal("150.25"),
-            close=Decimal("151.75"),
-            volume=Decimal("1200000"),
-        ),
-        MockBar(
-            timestamp=base_time.replace(minute=32),
-            open=Decimal("151.75"),
-            high=Decimal("152.50"),
-            low=Decimal("151.00"),
-            close=Decimal("151.25"),
-            volume=Decimal("800000"),
-        ),
-    ]

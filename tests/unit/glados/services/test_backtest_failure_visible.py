@@ -14,8 +14,9 @@ Two claims, in this order, because the second is worthless without the first:
    decision does the rest.
 
 This is the backtest chain only.  F-9 (candles) is a different chain, proven in
-``tests/unit/glados/routes/test_candles_source_unavailable.py``; nothing here is wired
-into it and nothing there into this.
+``tests/unit/glados/routes/test_candles_source_unavailable.py`` until that file was deleted with
+the broker-sourced candle path (F-41/D-14); nothing here is wired into it and nothing there
+into this.
 """
 
 from __future__ import annotations

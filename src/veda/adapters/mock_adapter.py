@@ -17,7 +17,7 @@ ADAPTER_META = {
     "features": ["paper_trading", "testing"],
 }
 from collections.abc import AsyncIterator  # noqa: E402
-from datetime import UTC, datetime, timedelta  # noqa: E402
+from datetime import UTC, datetime  # noqa: E402
 from decimal import Decimal  # noqa: E402
 from uuid import uuid4  # noqa: E402
 
@@ -281,50 +281,6 @@ class MockExchangeAdapter(ExchangeAdapter):
         """Get mock price for a symbol."""
         return self._mock_prices.get(symbol, Decimal("100.00"))
 
-    async def get_bars(
-        self,
-        symbol: str,
-        timeframe: str,
-        start: datetime,
-        end: datetime | None = None,
-        limit: int | None = None,
-    ) -> list[Bar]:
-        """Generate mock OHLCV bars."""
-        if end is None:
-            end = datetime.now(UTC)
-
-        # Parse timeframe to get interval
-        interval_minutes = self._parse_timeframe(timeframe)
-
-        # Generate bars
-        bars: list[Bar] = []
-        current = start
-        base_price = self._get_mock_price(symbol)
-
-        while current < end:
-            if limit is not None and len(bars) >= limit:
-                break
-
-            # Generate OHLCV with some variation
-            variation = Decimal(str(len(bars) % 10 - 5)) / Decimal("100")
-            price = base_price * (1 + variation)
-
-            bar = Bar(
-                symbol=symbol,
-                timestamp=current,
-                open=price * Decimal("0.999"),
-                high=price * Decimal("1.002"),
-                low=price * Decimal("0.998"),
-                close=price,
-                volume=Decimal("100.0"),
-                trade_count=50,
-                vwap=price,
-            )
-            bars.append(bar)
-            current += timedelta(minutes=interval_minutes)
-
-        return bars
-
     async def get_latest_bar(self, symbol: str) -> Bar | None:
         """Get latest mock bar."""
         price = self._get_mock_price(symbol)
@@ -380,22 +336,3 @@ class MockExchangeAdapter(ExchangeAdapter):
         # Yield nothing - streaming not needed for unit tests
         if False:
             yield  # Make this an async generator that yields nothing
-
-    # =========================================================================
-    # Helpers
-    # =========================================================================
-
-    @staticmethod
-    def _parse_timeframe(timeframe: str) -> int:
-        """Parse timeframe string to minutes."""
-        unit = timeframe[-1]
-        value = int(timeframe[:-1]) if len(timeframe) > 1 else 1
-
-        if unit == "m":
-            return value
-        elif unit == "h":
-            return value * 60
-        elif unit == "d":
-            return value * 60 * 24
-        else:
-            return 1  # Default to 1 minute
