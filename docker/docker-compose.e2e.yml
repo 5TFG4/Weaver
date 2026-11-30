@@ -34,6 +34,9 @@ services:
       ALPACA_LIVE_API_SECRET: ""
       ALPACA_PAPER_API_KEY: ""
       ALPACA_PAPER_API_SECRET: ""
+      # The lane drives the gated shape, which is prod's (S1b): the same value is in
+      # frontend_e2e's WEAVER_API_TOKEN and in test_runner's E2E_API_TOKEN below.
+      SECURITY_API_TOKEN: "e2e-not-a-real-secret-token"
     ports:
       - "38919:8000"
     depends_on:
@@ -66,6 +69,10 @@ services:
     build:
       context: ..
       dockerfile: docker/frontend/Dockerfile
+    environment:
+      # What the nginx envsubst template injects into every /api/ request.
+      WEAVER_API_TOKEN: "e2e-not-a-real-secret-token"
+      NGINX_ENVSUBST_FILTER: ^WEAVER_
     ports:
       - "33579:80"
     depends_on:
@@ -83,6 +90,8 @@ services:
       context: ..
       dockerfile: docker/e2e/Dockerfile
     environment:
+      # The lane drives the gated (prod) shape: start/stop carry this key.
+      E2E_API_TOKEN: "e2e-not-a-real-secret-token"
       E2E_BASE_URL: "http://frontend_e2e:80"
       E2E_API_BASE_URL: "http://backend_e2e:8000/api/v1"
       E2E_DB_URL: "postgresql://weaver:weaver_e2e_password@db_e2e:5432/weaver_e2e_db"

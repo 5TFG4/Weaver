@@ -293,6 +293,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             run_manager=run_manager,
         )
 
+    stop_subscription_id = await run_manager.subscribe_stop_requests()
+    logger.info("run.StopRequested wired to RunManager.stop (it had no consumer at all)")
+
     live_fetch_window_subscription_id = await event_log.subscribe_filtered(
         event_types=["live.FetchWindow"],
         callback=on_live_fetch_window,
@@ -305,6 +308,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     # =========================================================================
     # Shutdown
     # =========================================================================
+
+    if stop_subscription_id:
+        await event_log.unsubscribe_by_id(stop_subscription_id)
 
     # Unsubscribe from EventLog
     if hasattr(app.state, "event_log_unsubscribe") and app.state.event_log_unsubscribe:
@@ -348,6 +354,10 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     if hasattr(app.state, "database") and app.state.database:
         await app.state.database.close()
         logger.info("Database closed")
+
+
+# Matched by suffix: the route is /api/v1/runs/{run_id}/{action}.
+_MONEY_ROUTES: frozenset[str] = frozenset({"start", "stop"})
 
 
 def create_app(settings: WeaverConfig | None = None) -> FastAPI:
@@ -398,15 +408,21 @@ def create_app(settings: WeaverConfig | None = None) -> FastAPI:
             return await call_next(request)
 
         security = settings.security
-        if not security.is_auth_required(settings.environment):
+        # Starting a run places orders; stopping one flattens the account.  These two
+        # are gated regardless of `environment` (config.py:205-209 gates the rest and
+        # is untouched).  One branch decides the door.
+        is_money_route = (
+            path.startswith("/api/v1/runs/") and path.rsplit("/", 1)[-1] in _MONEY_ROUTES
+        )
+        if not is_money_route and not security.is_auth_required(settings.environment):
             return await call_next(request)
 
         token = security.api_token
         if not token:
-            # Intentional: treat enabled-auth + missing token as server
-            # misconfiguration, not an authentication failure.
+            # Fail-closed either way: a money route is never open because its secret is
+            # absent.  503 for the money pair, 500 for the existing auth-on path.
             return JSONResponse(
-                status_code=500,
+                status_code=503 if is_money_route else 500,
                 content={
                     "detail": "Authentication is enabled but SECURITY_API_TOKEN is not configured",
                 },

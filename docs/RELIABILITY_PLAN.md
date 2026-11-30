@@ -12,9 +12,9 @@
 > was argued, not a second authority.
 > 2026-11-30 fold: **370 lines left** (the completed Week-1/P2 work order, 108; three dated stage records,
 > 262) and the header's length-chain was cut to the few lines below. Nothing was dropped: the deletions are
-> Budget now `wc -l` = 482: **two lines over the 480 declared on 2026-11-29** — one for D-16/D-17 after
-> S1's shorter §7 bullet and §5's duplicate no-`DB_URL` counts paid part of them, one more for the
-> three-line rewrite that makes §6.1's perimeter statement true since D-17. Measured after editing.
+> Budget now `wc -l` = 487: **7 lines over the 480 declared on 2026-11-29.** S1b's §7 bullet was rewrapped
+> to the eight lines its pre-S1b text used (net zero, no fact dropped), so all of it is §6.1's perimeter
+> paragraph, which the owner's remote-device answer made false in three places. Measured after editing.
 > No sibling document.
 ## 0. Locked Decisions
 
@@ -397,6 +397,12 @@ start and stop runs.** Fix: auth on by default.
 **The agent is inside the perimeter**: its token holds admin, and `main` gained branch protection on
 2026-11-30 (D-17) — which stops accidents (direct push, force-push, deletion) and not a determined
 holder of this repo's token, so the mitigation for funded trading is still a machine the agent cannot reach.
+Three things the owner's 2026-11-30 answer made true, replacing what this paragraph used to claim: the
+`0.0.0.0` bind (`config.py:146`) is **intended**, because the box serves his phone and a second machine;
+the backend's caller **is the proxy**, so per-caller identity does not exist and must not be faked by
+reading `X-Forwarded-For` — whoever can open the UI can press the buttons, which is acceptable for paper
+and is why funded money needs TLS and a real login on the UI host (S5); and S5's machine is **his own
+server**, stated as a shape only — no host, no path, nothing reachable written into this repo.
 
 ### 6.2 Market data
 
@@ -440,15 +446,14 @@ owner's act.
   producer: `tests/integration/veda/test_paper_order_end_to_end.py`. *(Not here: persist-before-submit —
   §3 rules re-delivery out, dispatch fires once per append (`events/log.py:331,356`) and nothing replays;
   startup adoption is S5. The caller-pin test belongs to the door work, not to S1.)*
-- **S1b — flatten exists, is wired, and cannot be reached by a stranger** (immediately after S1, not at
-  the end). Consume `run.StopRequested` (`marvin/strategy_runner.py:244`, no subscriber today); one broker
-  call does the job, because `close_all_positions` already passes `cancel_orders=True`
-  (`alpaca_adapter.py:625`) — say which call does what, or the wiring sends two. Acceptance is
-  offline-failable (`tests/integration/glados/test_flatten.py` against a fake adapter; today the only
-  exercise of these methods is `tests/integration/veda/test_alpaca_paper.py:63`, which skips without paper
-  credentials, so **CI cannot fail on the stop story**) **and** includes *"an unauthenticated caller cannot
-  flatten"* — loopback-only or token, in that same gate, not deferred to the funded phase. **No unattended
-  run may exist between S1 and S1b.**
+- **S1b — flatten exists, is wired, and cannot be reached by a stranger.** Landed 2026-11-30. `run.StopRequested`
+  had **no consumer at all** (`STOP_RUN` did nothing); `RunManager` consumes it now, on a manager-level task — never
+  inline, because an inline stop cancels the clock task it stands in (`clock/base.py:94-105`, `:146-161`). One broker
+  call, `close_all_positions`, in the live/paper stop branch only — never in the shared cleanup a backtest also
+  walks (`test_a_backtest_stop_sends_no_broker_call` is the pin) — and `cancel_all_orders` deleted so two calls
+  cannot ship. The gate is **token-only, always on, fail-closed**, in the one middleware that already decides, and
+  the key rides in the proxy, never in the browser. **Loopback appeared in this bullet and was withdrawn:** every
+  serving shape proxies, so the peer address *is* the proxy — a rule my proxy satisfies for everyone is not a control.
 - **S2 — it feeds itself and cannot hide.** Bar refresh without a human; a liveness line whose fourth
   number is **refusals since the last heartbeat + last reason** (no heartbeat exists in `src/` today — this
   is new work, not an extension); every emitted event consumed or deleted.

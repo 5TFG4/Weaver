@@ -28,6 +28,16 @@ export default defineConfig({
       "/api": {
         target: process.env.API_PROXY_TARGET || "http://localhost:8000",
         changeOrigin: true,
+        // The dev proxy holds the key exactly like nginx does in prod, so /runs/{id}/start
+        // and /stop (always gated, independent of environment) work from a browser without
+        // the key ever reaching it. Empty/absent → empty header → backend 503, the loud way.
+        configure: (proxy) => {
+          proxy.on("proxyReq", (proxyReq) => {
+            if (process.env.WEAVER_API_TOKEN) {
+              proxyReq.setHeader("X-API-Key", process.env.WEAVER_API_TOKEN);
+            }
+          });
+        },
       },
     },
   },

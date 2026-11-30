@@ -29,7 +29,7 @@ from src.glados.clock.base import BaseClock, ClockTick
 from src.glados.clock.realtime import RealtimeClock
 from src.glados.exceptions import RunNotFoundError, RunNotStartableError
 from src.glados.schemas import RunCreate, RunMode, RunStatus
-from src.glados.task_utils import drain_pending_tasks
+from src.glados.task_utils import drain_pending_tasks, spawn_tracked_task
 from src.greta.greta_service import GretaService
 from src.greta.models import BacktestResult, FillSimulationConfig
 from src.marvin.strategy_loader import StrategyLoader
@@ -180,6 +180,10 @@ class RunManager:
         self._run_contexts: dict[str, RunContext] = {}
         self._run_locks: dict[str, asyncio.Lock] = {}
         self._veda_service = veda_service
+        # Not a RunContext member: stop() tears that context down, and a task
+        # inside it cancels itself mid-flight (clock/base.py:94-105,
+        # run_manager.py:315-321).
+        self._stop_tasks: set[asyncio.Task[Any]] = set()
 
     def _get_run_lock(self, run_id: str) -> asyncio.Lock:
         """Get or create a per-run asyncio.Lock."""
@@ -754,6 +758,33 @@ class RunManager:
         elif run.status == RunStatus.COMPLETED:
             await self._emit_event(RunEvents.COMPLETED, run)
 
+    async def subscribe_stop_requests(self) -> str:
+        """Consume run.StopRequested, which had no consumer at all before S1b.
+
+        The caller unsubscribes the returned id at shutdown.
+        """
+        if self._event_log is None:
+            logger.warning(
+                "No event log; run.StopRequested stays unconsumed and STOP_RUN does nothing"
+            )
+            return ""
+        return await self._event_log.subscribe_filtered(
+            event_types=[RunEvents.STOP_REQUESTED],
+            callback=self._on_stop_requested,
+        )
+
+    def _on_stop_requested(self, envelope: Envelope) -> None:
+        """Never inline: this callback runs inside the clock task that stop() cancels."""
+        if not envelope.run_id:
+            logger.error("run.StopRequested with no run_id; nothing was stopped")
+            return
+        spawn_tracked_task(
+            self.stop(envelope.run_id),
+            logger=logger,
+            context=f"run.StopRequested run_id={envelope.run_id}",
+            task_set=self._stop_tasks,
+        )
+
     async def stop(self, run_id: str) -> Run:
         """
         Stop a run.
@@ -777,8 +808,36 @@ class RunManager:
             if run is None:
                 raise RunNotFoundError(run_id)
 
-            # Cleanup per-run context
+            # The clock goes down first, so no tick can place an order after the
+            # account has been flattened.
             await self._cleanup_run_context(run_id)
+
+            # A backtest has no venue to flatten, and _cleanup_run_context is shared
+            # by every mode: this call sits after it, never inside it (trap-pin test).
+            # started_at/STOPPED are not decoration: a PENDING run placed nothing, so
+            # stopping it must not liquidate an account it never touched (two runs in
+            # one account: A's idle Stop button would flatten B).  An errored run still
+            # flattens — its open positions are the whole thing we are buying.
+            if (
+                run.mode != RunMode.BACKTEST
+                and self._veda_service is not None
+                and run.started_at is not None
+                and run.status is not RunStatus.STOPPED
+            ):
+                try:
+                    await self._veda_service.flatten_all()
+                    logger.info(
+                        "run_id=%s: account flattened (positions closed, orders cancelled)", run_id
+                    )
+                except Exception:
+                    # Loud, and the run still ends: the clock is down, so leaving the
+                    # status at RUNNING would be the greater lie.  Retry policy is S5's.
+                    logger.exception(
+                        "run_id=%s: FLATTEN FAILED — positions may still be open at "
+                        "the venue; the run is stopped and no further orders can be "
+                        "placed from it",
+                        run_id,
+                    )
 
             # Idempotent: if already stopped, just return
             if run.status != RunStatus.STOPPED:
