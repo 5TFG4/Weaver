@@ -12,7 +12,9 @@
 > was argued, not a second authority.
 > 2026-11-30 fold: **370 lines left** (the completed Week-1/P2 work order, 108; three dated stage records,
 > 262) and the header's length-chain was cut to the few lines below. Nothing was dropped: the deletions are
-> named in §8. **Budget now `wc -l` = 436** — restated, never quietly exceeded.
+> named in §8. **Budget now `wc -l` = 480** (+42 on 2026-11-29, the D-15 scope revision the owner ruled and the
+> reviewer approved — an increase, taken under the same clause the stage records used, not a quiet overage;
+> §5's dated D0/D3/D4 baselines are the standing candidate to pay it back, ~70 lines, owner's call.)
 > No sibling document.
 ## 0. Locked Decisions
 
@@ -38,6 +40,12 @@
 | D-6 | **No gate may claim a backtest produced orders or fills by pointing at `COMPLETED`** — it must assert the expected count itself. Expires when D5 closes F-24. | External review, 2026-11-28 | F-24; every gate in §2–§3 |
 | D-5 | No change lands without: 方案 → 计划 → external review of both → change → review of the diff; checkpoint review at stage boundaries. **A reviewer that does not answer is not approval.** | Owner, 2026-11-28 | `Reviewed-by: <reviewer> <verdict> <path>` in each commit message; stage verdicts in §5. Gate route is `claude-relay/claude-opus-5-5`, substituted by `openai-codex/gpt-6-astra` while that route is down — and additions from the substitute are treated as new requirements needing their own proof, because its bias is over-engineering |
 | D-14 | **Crypto first; stocks are a later extension under the same rules.** Ruled by the owner 2026-11-30 
+| D-15 | **The negative list is a scope statement, not a prohibition.** Multi-user and low-latency are out 
+because each replaces the system's shape; custody, research, portfolio optimization and monitoring stay out 
+unchanged. Per-run budgets (no seam today — budget before parallelism), strategy-managed allocation, multiple 
+venues and multiple data sources are **later work**, each with its cost named in §6. Whether an out-of-process 
+setter may raise a limit ceiling is **undecided by the owner (2026-11-29)** and must be ruled before any 
+allocator interface is written; in-process it is already answered no. | Owner, 2026-11-29 |
 (this session): the funded market is crypto, and taking up stocks later must pass through §4–§6 unchanged. 
 Measured consequences: a run may already declare only crypto (`ingest/canonical.py:41-54`, stocks refused at 
 `marvin/strategy_loader.py:85-92`); the broker's wired bar path is equities-only (`alpaca_adapter.py:526`, the 
@@ -286,9 +294,44 @@ owner's instruction of 2026-11-29 in the P2-0 task ("不要删任何已有内容
 ## 6. The Shape
 
 *The four things this software does: **read the market → decide by rule → keep the books → be able to
-stop.** One owner, one process, one machine per deployment. It is not custody (the broker holds money
-and truth), not a research platform, not a portfolio optimizer, not multi-tenant, not low-latency, not
-a monitoring product.*
+stop.** One owner, one process, one machine per deployment.*
+
+**Not built now.** Multi-user (accounts, permissions, isolation between them) and low-latency execution are
+not on any roadmap: each replaces the shape of this system — one owner, one process, one machine is why one
+person can maintain it — so building either means reopening this design, not extending it. Still out, and
+unchanged by anything below: **this system does not hold money (the broker does), is not a research
+platform, is not a portfolio optimizer, and is not a monitoring product** — the first of those is what makes
+§6.1's "no fabricated money answer" and box 4's no-local-cash rule mean anything. Everything else below is
+**later work with a named cost**; none of it is forbidden, none of it is scheduled, and for two of the four
+the plugin seam already exists (venues, data sources) while for the other two it does not.
+
+- **Parallel strategies with per-run budgets — no seam today.** N runs already execute in parallel and share
+  **one broker account and one wallet**, not knowing what the other spent (`run_manager.py:475-483` gates
+  only its own run; `glados/app.py:186-196` builds one adapter from one credential pair and one service for
+  all runs). What it costs: a per-run budget enforced *at the door*, and order attribution that is not a
+  caller-supplied string (`glados/schemas.py:289-290`, `run_id` never validated against an existing run at
+  `routes/orders.py:118`) — behind the single shared token (`config.py:196`), which is **not even checked
+  outside `environment == "production"`** (`:209,229`). There is no budget concept and no limit surface
+  anywhere in `src/`. **The budget comes before the parallelism**: multiplying an order path that has never
+  worked just multiplies the failure.
+- **Strategies managing strategies.** The owner left the decisive question open on purpose (2026-11-29:
+  「没想好 这现在反正不做 以后考虑」): whether a strategy may raise another strategy's limit ceiling. The
+  constraint is recorded now because it is what a limit *means*: **a ceiling an in-process program cannot
+  lift.** That constraint already answers the question **no, in this shape** — box 2 is an in-process plugin —
+  so what remains genuinely undecided is narrower: whether some setter **outside** the process may raise it.
+  That cannot be ruled usefully before the door and auth-on-by-default exist (§6.1), because today anything
+  on the LAN starts and stops runs, and an external setter would be indistinguishable from a stranger.
+- **More exchanges — the seam exists.** `ExchangeAdapter` is an ABC with a factory that already swaps in a
+  mock. What it costs is not the interface: it is **one truth per venue** (cash and fills per venue, never an
+  invented global cash), a symbol-and-price-convention mapping per venue (`ingest/canonical.py:41-54` carries
+  crypto with no broker mapping today), and **one door with the venue as an argument** — a door per venue is
+  how limits and the hard stop stop being complete.
+- **More data sources — the seam exists.** `BarSource` is a `Protocol` (`ingest/__init__.py:89`), so a source
+  is a file; the read rule is §6.2's, not restated here. What a second source makes immediate is the key:
+  with `bar_repository.py:96-98` as written, **the first writer wins forever**, so a `source` column alone
+  would not make it safe.
+
+Plugin-izing these means **an interface at each existing seam, not a framework.**
 
 Five boxes, one job each, none allowed to do another's job:
 
@@ -320,7 +363,7 @@ fabricated answer may not look like a real one.** Three violations stand today, 
    timeout land there; `tests/unit/veda/test_alpaca_connection.py` is where a timeout must stop being a
    fake verdict.
 2. **A mock adapter with a fabricated $50,000** (`src/veda/adapters/mock_adapter.py:67-74`), chosen when
-   credentials are absent (`src/veda/adapters/factory.py:69`).
+   credentials are absent (`src/veda/adapters/factory.py:64-65`).
 3. **`MockOrderService` wired unconditionally** (`src/glados/app.py:128`), so `GET /api/v1/orders` answers
    pre-filled fake fills (`src/glados/routes/orders.py:183-192`) in the same response shape as the truth.
    **Deleted, not deferred to deployment.**
@@ -409,7 +452,8 @@ owner's act.
   is new work, not an extension); every emitted event consumed or deleted.
 - **S3 — it can be limited.** First item: **refuse a second concurrent live/paper run** — five lines at
   `run_manager.py:475-483`, which today checks only its own run while every run shares one broker account
-  (`glados/app.py:196`). Then per-order, position and daily-loss limits and the hard stop at the door,
+  (`glados/app.py:186-196`). **This is a rail until per-run budgets exist (§6), not the design's answer to
+  parallelism.** Then per-order, position and daily-loss limits and the hard stop at the door,
   identical from every door, one risk function shared with the backtest. *(This item moves forward the day
   S1/S1b are exercised with two runs.)*
 - **S4 — it can be believed.** One unattended paper day with orders and fills readable from rows that
