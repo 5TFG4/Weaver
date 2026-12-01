@@ -29,6 +29,7 @@ import httpx  # noqa: E402
 
 # Alpaca SDK imports (lazy imported in connect())
 try:
+    from alpaca.common.exceptions import APIError
     from alpaca.data.historical import StockHistoricalDataClient
     from alpaca.trading.client import TradingClient
     from alpaca.trading.requests import (
@@ -73,6 +74,26 @@ from src.veda.models import (  # noqa: E402
 # config and no `.env` can switch it on.  Turning it on is an act performed on the
 # machine that starts the process.
 LIVE_OPT_IN_ENV = "WEAVER_ALLOW_LIVE"
+
+
+def _venue_symbol(symbol: str) -> str:
+    """The name Alpaca's **trading** endpoints answer to, from the canonical form we carry.
+
+    A crypto pair is spelled one way on the market-data side (``BTC/USD``) and another on the trading side
+    (``BTCUSD``, the legacy symbology the position endpoints document). Both spellings are the venue's
+    choice, and neither is reconciled upward: D-14's canonical form stays what every layer above this file
+    uses, and nothing here maps back -- a symbol the venue hands back stays the venue's own string.
+
+    Press 46555282845 is why this exists. The venue reported ``["BTCUSD"]`` while every question we asked
+    carried ``BTC/USD``, so the position endpoint answered "no such position" and that answer was written
+    into a refusal as a fact about the account: a crypto position could never be closed.
+
+    Stocks already carry no slash and pass through untouched. Only the position family is translated,
+    because that is the naming space the press observed; ``submit_order`` is left alone -- presses
+    46552654314 and 46555282845 both reached the venue and filled using the canonical form, and a path
+    proven by the field is not translated without an observation saying otherwise.
+    """
+    return symbol.replace("/", "")
 
 
 class AlpacaAdapter(ExchangeAdapter):
@@ -482,12 +503,24 @@ class AlpacaAdapter(ExchangeAdapter):
         return [self._map_alpaca_position(p) for p in response]
 
     async def get_position(self, symbol: str) -> Position | None:
-        """Get position for a symbol."""
+        """Ask the venue whether it holds a position in ``symbol``.
+
+        ``None`` carries exactly one meaning: the venue answered that nothing is open there. Every other
+        outcome -- a transport failure, a 5xx, a response we cannot read -- is raised, because the caller
+        is ``flatten_run``, and a refusal that says ``the venue reports no position`` has to be a statement
+        the venue actually made. Press 46552654314 printed that sentence for a run whose position had
+        never been successfully asked about: this ``except Exception`` was the reason (F-9's family, on the
+        path that decides whether a holding gets closed).
+        """
         try:
-            response = await asyncio.to_thread(self._trading_client.get_open_position, symbol)
-            return self._map_alpaca_position(response)
-        except Exception:
-            return None
+            response = await asyncio.to_thread(
+                self._trading_client.get_open_position, _venue_symbol(symbol)
+            )
+        except APIError as exc:
+            if exc.status_code == 404:
+                return None
+            raise
+        return self._map_alpaca_position(response)
 
     # =========================================================================
     # Market Data
@@ -566,7 +599,7 @@ class AlpacaAdapter(ExchangeAdapter):
         self._require_connection()
         order = await asyncio.to_thread(
             self._trading_client.close_position,
-            symbol,
+            _venue_symbol(symbol),
             ClosePositionRequest(qty=str(qty)),
         )
         # The venue's own identity for that close, handed back so the caller can write the request down.
