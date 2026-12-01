@@ -235,7 +235,9 @@ class TestStoredBarsAreTheSource:
 
 
 class TestStalenessFailsLoudly:
-    """A window older than 2×timeframe must fail and name the newest bar it found."""
+    """Past the bound the door must fail and name the newest bar it found. The bound itself
+    (a window whose newest closed bar opened exactly 2×timeframe before the tick) is the last
+    readable age, not the first refused one — see the test below for why that is not a detail."""
 
     async def test_a_window_within_two_timeframes_is_served(
         self, live_app: FastAPI, bars_of
@@ -254,19 +256,35 @@ class TestStalenessFailsLoudly:
         assert windows, "a window inside the freshness bound must be served"
         assert Decimal(windows[0].payload["bars"][-1]["close"]) == Decimal("3")
 
-    async def test_a_window_at_two_timeframes_fails_and_names_the_newest_bar(
+    async def test_the_bound_is_served_and_one_second_past_fails_and_names_the_newest_bar(
         self, live_app: FastAPI, bars_of, caplog: pytest.LogCaptureFixture
     ) -> None:
-        """now >= T + 2×tf → explicit failure naming T, and no window handed to the run."""
+        """Age equal to the bound is served; one second past it fails loudly and names T.
+
+        Equal-to-bound used to be refused. A 45-minute paper press (run 46541962553) logged a
+        continuous stream of refusals at exactly this boundary in the strategy's own window path,
+        which is why the boundary is pinned here on both sides instead of left implicit. Past the
+        bound F-6's teeth stay: nothing reaches the strategy and the log names the newest timestamp
+        the store actually held.
+        """
         symbol = "P2A/BOUND"
         await bars_of(symbol, _bars(symbol, [Decimal("1"), Decimal("2"), Decimal("3")]))
+
+        at_bound = await _fetch(
+            live_app,
+            symbol=symbol,
+            lookback=3,
+            as_of=T + timedelta(minutes=2),
+        )
+        assert at_bound, "a window at the bound was refused; age equal to the bound is readable"
+        assert Decimal(at_bound[0].payload["bars"][-1]["close"]) == Decimal("3")
 
         with caplog.at_level("ERROR"):
             windows = await _fetch(
                 live_app,
                 symbol=symbol,
                 lookback=3,
-                as_of=T + timedelta(minutes=2),
+                as_of=T + timedelta(minutes=2, seconds=1),
             )
 
         assert not windows, "a stale window was served as current: " + (
@@ -306,9 +324,10 @@ class TestStalenessFailsLoudly:
                 symbol=symbol,
                 lookback=3,
                 timeframe="1h",
-                as_of=T + timedelta(minutes=120),
+                # one second past 2×1h: on the bound it is the last readable age, past it is refused
+                as_of=T + timedelta(minutes=120, seconds=1),
             )
-        assert not refused, "1h bars 2 hours old are past 2×1h and must be refused"
+        assert not refused, "1h bars 2h+1s old are past 2×1h and must be refused"
         assert T.isoformat() in caplog.text, caplog.text
 
     async def test_no_stored_bars_fails_and_says_what_it_found(
