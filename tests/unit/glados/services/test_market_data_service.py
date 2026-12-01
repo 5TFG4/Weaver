@@ -161,8 +161,12 @@ class TestFreshnessRefusals:
         assert raised.value.newest is None
 
     async def test_a_bar_older_than_two_timeframes_is_refused_and_named(self) -> None:
-        """2×1m is the bound: a bar 2 minutes old is already refused, and it is named."""
-        ancient = _bar(AS_OF - timedelta(minutes=2), "102")
+        """Past the bound the window is refused and the refusal names the newest bar held; for a 1m
+        timeframe that bound is 2×1m, and this fixture sits one second past it, not on it."""
+        # One second past the bound, not on it: age == 2×timeframe is the last readable age
+        # (see test_the_bound_is_twice_the_timeframe_not_two_minutes), so a fixture sitting on
+        # the boundary tests the wrong side of the contract.
+        ancient = _bar(AS_OF - timedelta(minutes=2, seconds=1), "102")
         repo = FakeBarRepository([ancient])
 
         with pytest.raises(StoredBarsUnavailable) as raised:
@@ -196,16 +200,33 @@ class TestFreshnessRefusals:
         )
         assert served == [hourly]
 
-        stale_hourly = _bar(AS_OF - timedelta(hours=2), "102", timeframe="1h")
+        # The bound itself is readable: a bar whose newest closed timestamp sits exactly two
+        # periods before the tick. Refusing that case used to be the shipped behaviour, and a
+        # 45-minute paper press (run 46541962553) logged a continuous stream of refusals at exactly
+        # this boundary in the strategy's window path; the log is the evidence for the refusals, and
+        # for nothing wider.
+        boundary_hourly = _bar(AS_OF - timedelta(hours=2), "102", timeframe="1h")
+        at_bound = await load_latest_window(
+            bar_repository=FakeBarRepository([boundary_hourly]),
+            symbol="BTC/USD",
+            timeframe="1h",
+            lookback=3,
+            as_of=AS_OF,
+        )
+        assert at_bound == [boundary_hourly]
+
+        # One period-minute past the bound the refusal keeps its teeth, and still names the newest
+        # timestamp the store actually held.
+        beyond_hourly = _bar(AS_OF - timedelta(hours=2, minutes=1), "102", timeframe="1h")
         with pytest.raises(StoredBarsUnavailable) as raised:
             await load_latest_window(
-                bar_repository=FakeBarRepository([stale_hourly]),
+                bar_repository=FakeBarRepository([beyond_hourly]),
                 symbol="BTC/USD",
                 timeframe="1h",
                 lookback=3,
                 as_of=AS_OF,
             )
-        assert raised.value.newest == stale_hourly.timestamp
+        assert raised.value.newest == beyond_hourly.timestamp
 
     async def test_bars_only_after_as_of_are_refused_with_the_newest_named(self) -> None:
         """Nothing usable at or before ``as_of`` still reports what the store holds."""

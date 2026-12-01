@@ -56,7 +56,7 @@ async def handle_live_fetch_window(
     so a paper run traded numbers no exchange had quoted (F-6).
 
     A window that cannot be served raises.  ``load_latest_window`` refuses an empty
-    store and one whose newest bar is 2×timeframe or more before ``as_of``, naming the
+    store and one whose newest bar is more than 2×timeframe before ``as_of``, naming the
     newest timestamp it found, and the exception is left to propagate rather than being
     turned into a second error channel: answering with an empty window would be the
     same lie F-9 removed from the candles route.

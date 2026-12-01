@@ -14,8 +14,8 @@ Two rules carry the weight:
 * the store is read again for every window, so a bar edited in the database changes the
   next window (a stale in-process copy is not possible because there is no copy); and
 * freshness is checked on every window against ``as_of``: a newest bar that is missing,
-  or at least twice the timeframe old, is an explicit failure naming the newest
-  timestamp that was found.  Stale bars are never handed to a strategy as if they were
+  or more than twice the timeframe old, is an explicit failure naming the newest
+  timestamp that was found.  Bars older than the bound are never handed to a strategy as if they were
   current, which is also what makes "the refresher stopped" visible instead of quiet.
 """
 
@@ -115,7 +115,7 @@ async def load_latest_window(
         ValueError: ``timeframe`` is not a supported code.  There is no 1m fallback any
             more; ``src/veda/ingest/canonical.py:9`` names that fallback as a defect.
         StoredBarsUnavailable: nothing is configured, nothing is stored, or the newest
-            stored bar is at least ``2 × timeframe`` older than ``as_of``.  Every message
+            stored bar is more than ``2 × timeframe`` older than ``as_of``.  Every message
             names the newest timestamp that was found, when one was found.
     """
     delta = timedelta(seconds=parse_timeframe(timeframe).seconds)
@@ -143,7 +143,20 @@ async def load_latest_window(
     if complete:
         newest = complete[-1]
         age = reference - newest.timestamp
-        if age >= FRESHNESS_TIMEFRAMES * delta:
+        # The bound is the last readable age, not the first refused one: a window is served while
+        # its newest closed bar opened no earlier than two periods before ``as_of`` — age equal to
+        # the bound included — and refused past it, naming the newest timestamp the store held.
+        # Serving the equal case means accepting a bar one period older than the newest that could
+        # exist; that is the contract, and it is not a promise of the just-closed bar, which cannot
+        # be readable at the tick asking for it: a 1m bar opened at 00:34 closes at 00:35, and the
+        # refresher (liveness.py:41) runs once a minute fetching only closed bars.
+        #
+        # The equal case used to be refused. A 45-minute paper press (run 46541962553) logged a
+        # continuous stream of refusals at exactly this boundary in the strategy's own window path
+        # (``app.py:79``, the responder that publishes ``data.WindowReady``), which is why the
+        # boundary is decided here rather than left to chance. What the log shows is those
+        # refusals; no wider claim is made from it.
+        if age > FRESHNESS_TIMEFRAMES * delta:
             raise StoredBarsUnavailable(
                 f"Stale bars for {symbol} {timeframe}: newest stored bar is "
                 f"{newest.timestamp.isoformat()}, {int(age.total_seconds())}s before as_of "
