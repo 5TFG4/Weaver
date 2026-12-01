@@ -1,6 +1,6 @@
 # Credentials and Venue Accounts
 
-> Written 2026-11-30 after the owner opened a second paper account and could not tell from any document which
+> Written at the 2026-11-30 / 2026-12-01 boundary (the owner's zone, America/New_York, was still the 30th while > UTC had reached the 1st), after the owner opened a second paper account and could not tell from any document which
 > key did what. Until then this lived only in code and in chat, so the honest answer to "where does your key
 > come from" was a filesystem search. That is the gap this file closes.
 >
@@ -12,8 +12,11 @@
 | Source | Names | Who puts it there | Reach |
 | --- | --- | --- | --- |
 | GitHub Actions secrets | `ALPACA_PAPER_API_KEY`, `ALPACA_PAPER_API_SECRET` today; `ALPACA_TEST_API_KEY`, `ALPACA_TEST_API_SECRET` **planned, not yet created** | The owner, in repository settings | CI only. Injected per job (`.github/workflows/alpaca-integration.yml:72-73`, `:118-120`); the driver reads `os.environ` (`scripts/ci/venue_snapshot.py:33-34`) |
-| Local `.env`, generated | `docker/example.env` is the tracked template (placeholders only, verified by classification on 2026-11-30, no value printed); `docker/init-env.sh` copies it and injects secrets | Whoever runs it, on their own machine | Local dev and compose (`docker/docker-compose.yml:16-17`) |
+| Local `.env`, generated | `docker/example.env` is the tracked template (placeholders only, verified by classification 2026-11-30 America/New_York / 2026-12-01 UTC, no value printed); `docker/init-env.sh` copies it and injects secrets | Whoever runs it, on their own machine | Local dev and compose (`docker/docker-compose.yml:16-17`) |
+| Deployment host (ruled D-9/D-11) | Two files **outside the repository**, mode 600: dev carries paper only, prod carries paper and live | The owner, on the host | **The application recognises exactly one filename: `.env`** (`src/config.py:23`, `:77`, `:142` -- `SettingsConfigDict(env_file=".env")`). The plan's sentence "the app reads only the file `WEAVER_CREDENTIALS` names" describes a mechanism that **was never implemented**: that name appears only in `docs/RELIABILITY_PLAN.md:24`, `:30`, and nowhere in `src/`, `scripts/`, or `docker/`. Ruled 2026-12-01: the document moves to match the code; the variable is **not** to be implemented, because a third supply path is exactly what this file exists to prevent |
 | Nowhere else | -- | -- | **Never in git, never pasted into a chat or a log, never printed by a report.** `.gitignore:128` is `.env*`, so a filled `.env` cannot be staged by accident; the template is the tracked exception |
+
+**Which key wins when two exist: 未核 (unverified).** pydantic-settings is documented to prefer process environment over the `.env` file, but that is third-party behaviour and this line will not be stated without its own source page; until one is cited here, check the running process rather than trusting an ordering. Note also that compose interpolates `${ALPACA_PAPER_API_KEY}` from the calling shell (`docker/docker-compose.dev.yml:18-20`) **and** reads a project `.env` for the same substitution -- one file, two readers, the easiest place to lose track of which key is live.
 
 **The dev machine has no key today, by design.** Its shell has zero `ALPACA_*` variables and no `.env` on disk, and
 the venue tests skip when credentials are absent (`tests/alpaca_helpers.py:12-13`). Every real venue action in
@@ -23,7 +26,7 @@ this project's history has happened inside CI. "Cannot reach the broker locally"
 
 | Account | Key pair | What runs here | What it may destroy |
 | --- | --- | --- | --- |
-| `test-paper` (new, owned by the owner, named by him 2026-11-30) | `ALPACA_TEST_*` -- **to be created; nothing reads it yet** | The venue lane on every push touching veda; the seeded fast gate; manual presses | Everything. The lane's teardown calls `close_all_positions` once per test: **6 account-wide wipes per lane run** (measured, section 3) |
+| `test-paper` (new, owned by the owner, named by him 2026-11-30 America/New_York) | `ALPACA_TEST_*` -- **to be created; nothing reads it yet** | The venue lane on every push touching veda; the seeded fast gate; manual presses | Everything. The lane's teardown calls `close_all_positions` once per test: **6 account-wide wipes per lane run** (measured, section 3) |
 | `soak-paper` (the old paper account; rename pending the owner) | `ALPACA_PAPER_*` | Forward paper soak -- the strategy running for observation, the state a human reads | Nothing automated. Once the lane moves off it, **no automated step will ever empty this account**, which is what makes its contents trustworthy evidence |
 
 **Hard rule: no fallback from `ALPACA_TEST_*` to `ALPACA_PAPER_*`.** A destructive caller that cannot find test
@@ -45,16 +48,18 @@ empty when residue was expected, the report says **"possibly cleared by a lane r
 conclusion about leftovers. **Do not "optimise" the six cleanups into one** -- that trades the lane's per-test
 isolation, which is the lane's whole purpose, to save paper orders.
 
+``Measured numbers live in this section and nowhere else.`` `RELIABILITY_PLAN.md` D-13 keeps the rule (the lane stays push-triggered) and points here; the stale "six"/"8" figures there are deleted rather than corrected in place, so this table has no twin.
+
 ## 4) Decision log
 
 | # | Ruling | Given |
 | --- | --- | --- |
-| CRED-1 | Split accounts by blast radius: destructive automation on `test-paper`, human-facing soak on `soak-paper` | Owner, 2026-11-30 |
-| CRED-2 | No fallback between the two pairs; absent test credentials is a hard failure | Proposed with CRED-1, pending reviewer sign-off |
-| CRED-3 | Measured numbers go into commit messages, not PR bodies -- git keeps them forever and needs no token scope (`gh pr edit` was denied by the token on 2026-11-30) | Reviewer, 2026-11-30 |
-| CRED-4 | Leave the lane's six account-wide cleanups alone; visibility, not optimisation | Reviewer, 2026-11-30 |
-| CRED-5 | A press prints the venue account raw before it starts, and draws no residue conclusion from an empty read | Reviewer, 2026-11-30, with the measured basis above |
-| CRED-6 | Reports should name the account they ran against (account number last 4, cash, status -- never the key) | Raised 2026-11-30, **not implemented** |
+| CRED-1 | Split accounts by blast radius: destructive automation on `test-paper`, human-facing soak on `soak-paper` | Owner, 2026-11-30 America/New_York |
+| CRED-2 | No fallback between the two pairs; absent test credentials is a hard failure | Reviewer, 2026-12-01 UTC -- **signed**. Its basis is measured, not hoped: `ALPACA_TEST_*` exists nowhere yet (section 5), so **as of today every push touching veda runs its destructive teardown against the account the owner is reading** -- that is the real form of key-mixing, not a hypothetical |
+| CRED-3 | Measured numbers go into commit messages, not PR bodies -- git keeps them forever and needs no token scope (`gh pr edit` was denied by the token on 2026-11-30 America/New_York) | Reviewer, 2026-12-01 UTC |
+| CRED-4 | Leave the lane's six account-wide cleanups alone; visibility, not optimisation | Reviewer, 2026-12-01 UTC |
+| CRED-5 | A press prints the venue account raw before it starts, and draws no residue conclusion from an empty read | Reviewer, 2026-12-01 UTC, with the measured basis above |
+| CRED-6 | Reports should name the account they ran against (account number last 4, cash, status -- never the key) | Raised 2026-12-01 UTC, **not implemented** -- the field to print is the venue's own `paper` boolean, **pending its own source page**; if it cannot be sourced, the line says "not provided" and prints our own base URL labelled as *our configuration, not the venue's answer*. A name is not a guarantee, and a second name does not fix that |
 
 ## 5) What is not true yet
 
