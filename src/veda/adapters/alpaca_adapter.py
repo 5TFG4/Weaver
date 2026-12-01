@@ -83,6 +83,9 @@ def _venue_symbol(symbol: str) -> str:
     (``BTCUSD``, the legacy symbology the position endpoints document). Both spellings are the venue's
     choice, and neither is reconciled upward: D-14's canonical form stays what every layer above this file
     uses, and nothing here maps back -- a symbol the venue hands back stays the venue's own string.
+    That refusal is bounded, not a principle. It becomes a requirement the day either (i) a layer
+    above this file starts comparing or filtering by symbol, or (ii) a second venue appears -- and then
+    the return mapping is designed around the consumer that appeared, not pre-built as a table now.
 
     Press 46555282845 is why this exists. The venue reported ``["BTCUSD"]`` while every question we asked
     carried ``BTC/USD``, so the position endpoint answered "no such position" and that answer was written
