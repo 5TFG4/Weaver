@@ -44,7 +44,13 @@ def main() -> int:
     raw_position_symbols = [p.get("symbol") for p in positions]
     raw_order_symbols = [o.get("symbol") for o in orders]
     if only:
-        positions = [p for p in positions if p.get("symbol") == only]
+        # Written here on purpose, not imported from the product: the rig reads for itself, and that
+        # independence is what the last two presses paid for. One line duplicated buys it.
+        # Positions: the venue names crypto without the slash -- measured in press 46555282845, which
+        # printed 未过滤符号 ["BTCUSD"] while the filter used "BTC/USD".
+        positions = [p for p in positions if p.get("symbol") == only.replace("/", "")]
+        # Orders: never observed in either spelling. Translating here could only move the rig in an
+        # untested direction, so this filter stays as it is and the unfiltered list below keeps telling.
         orders = [o for o in orders if o.get("symbol") == only]
 
     print(

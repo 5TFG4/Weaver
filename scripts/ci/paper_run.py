@@ -94,7 +94,7 @@ def venue(symbol: str | None = None) -> Any:
         msg = f"the venue read itself failed: HTTP {status} {payload}"
         raise SystemExit(msg)
     items = payload.get("items", []) if isinstance(payload, dict) else []
-    positions = [p for p in items if symbol is None or p.get("symbol") == symbol]
+    positions = [p for p in items if symbol is None or p.get("symbol") == symbol.replace("/", "")]
     if symbol is not None and len(positions) != len(items):
         # Printed, not matched away. A filter that drops a real holding turns `{"positions": []}` into
         # a statement about the venue that was never observed — it only ever said "nothing matched this
