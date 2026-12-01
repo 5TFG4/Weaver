@@ -479,7 +479,19 @@ class VedaService:
                 logger.info("run_id=%s: flatten found nothing to close — %s", run_id, message)
                 refused.append(message)
                 continue
-            position = await self._adapter.get_position(symbol)
+            try:
+                position = await self._adapter.get_position(symbol)
+            except Exception as exc:  # noqa: BLE001 - the ask failed; report that, not the venue's answer
+                # No explanation of why, because none was observed: the venue was asked and did not answer.
+                # Before this, every failed ask arrived here as ``None`` and was rendered below as a
+                # statement about what the venue holds.
+                message = (
+                    f"{symbol}: the venue could not be asked whether it holds a position "
+                    f"({type(exc).__name__}) — nothing was closed"
+                )
+                logger.warning("run_id=%s: flatten could not ask the venue — %s", run_id, message)
+                refused.append(message)
+                continue
             if position is None:
                 message = (
                     f"{symbol}: this run is holding {qty} but the venue reports no position in it — "
