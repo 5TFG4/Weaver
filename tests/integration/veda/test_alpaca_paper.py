@@ -104,7 +104,7 @@ async def adapter(
         request.config._venue_lane_spend["account_note"] = (
             f"状态={acct.status} 币种={acct.currency} 现金={acct.cash}｜账户号本栈未透出"
             f"（AccountInfo 只有 cash/currency/status，src/veda/models.py:160-168）"
-            f"｜base_url={os.environ.get('ALPACA_PAPER_BASE_URL', '未设置')}（我们的配置，不是券商的回答）"
+            f"｜paper={getattr(a, '_paper', '未知')}（这是我们这一侧请求的模式，不是券商对钥匙真身的回答）"
         )
     except Exception as exc:  # noqa: BLE001 -- the identity read must never be what breaks the teardown
         request.config._venue_lane_spend["account_note"] = (
