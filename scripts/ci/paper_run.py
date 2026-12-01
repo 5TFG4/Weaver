@@ -98,6 +98,10 @@ def venue(symbol: str | None = None) -> Any:
     # Unconditional, not "when the filter drops something": once the filter learned the venue's own
     # spelling it stops dropping anything, and a conditional raw print would go silent exactly then --
     # which is when a third spelling (BTC/USDT, an asset_id, another endpoint) would first appear.
+    # The rule behind it, for anyone adding a print here: observation is unconditional; only the
+    # explanation may be conditional. A gate of the form "print if X" must ask whether this run could
+    # miss the thing (did the step execute), never whether some known defect is still present -- a fix
+    # to that defect closes the eye silently, and nothing in the rig turns red.
     if symbol is not None:
         # Printed, not matched away. A filter that drops a real holding turns `{"positions": []}` into
         # a statement about the venue that was never observed — it only ever said "nothing matched this
