@@ -94,7 +94,26 @@ def venue(symbol: str | None = None) -> Any:
         msg = f"the venue read itself failed: HTTP {status} {payload}"
         raise SystemExit(msg)
     items = payload.get("items", []) if isinstance(payload, dict) else []
-    positions = [p for p in items if symbol is None or p.get("symbol") == symbol]
+    positions = [p for p in items if symbol is None or p.get("symbol") == symbol.replace("/", "")]
+    # Unconditional, not "when the filter drops something": once the filter learned the venue's own
+    # spelling it stops dropping anything, and a conditional raw print would go silent exactly then --
+    # which is when a third spelling (BTC/USDT, an asset_id, another endpoint) would first appear.
+    # The rule behind it, for anyone adding a print here: observation is unconditional; only the
+    # explanation may be conditional. A gate of the form "print if X" must ask whether this run could
+    # miss the thing (did the step execute), never whether some known defect is still present -- a fix
+    # to that defect closes the eye silently, and nothing in the rig turns red.
+    if symbol is not None:
+        # Printed, not matched away. A filter that drops a real holding turns `{"positions": []}` into
+        # a statement about the venue that was never observed — it only ever said "nothing matched this
+        # spelling". The unfiltered symbols are the observation the venue actually returned.
+        dump(
+            "券商侧未过滤",
+            {
+                "过滤用的符号": symbol,
+                "未过滤条数": len(items),
+                "未过滤符号": [item.get("symbol") for item in items],
+            },
+        )
 
     try:
         proc = subprocess.run(
@@ -104,7 +123,13 @@ def venue(symbol: str | None = None) -> Any:
             check=False,
             timeout=60,
         )
-        open_orders = json.loads(proc.stdout).get("open_orders", []) if proc.returncode == 0 else []
+        parsed = json.loads(proc.stdout) if proc.returncode == 0 else {}
+        open_orders = parsed.get("open_orders", [])
+        unfiltered = parsed.get("unfiltered") or {}
+        if unfiltered:  # same rule as the position list above: the raw list prints every read
+            # Named here because the filter lives in two places: the route list above and the snapshot
+            # below. 撤单's precondition stays unexplainable unless the order side is printed raw too.
+            dump("券商侧未过滤(原始)", unfiltered)
         if proc.returncode != 0:
             log(
                 f"venue open-order read unavailable, 撤单检查将记为未覆盖: {proc.stderr.strip()[:160]}"
@@ -192,6 +217,13 @@ def main() -> int:
     dump("行情存储（应用自己的刷新产出的）", fresh)
 
     # --- 2. start, and wait for this run's own order to appear ---------------------------------
+    # Read the venue before anything of ours exists. While the spelling is still wrong this prints nothing
+    # extra; once the trading side asks by the name the venue uses, a holding left by an earlier press
+    # becomes visible to the by-symbol read, and "the venue already holds this" would start the press true
+    # for a reason unrelated to this run. Leftovers have to be seen, not absorbed -- and not deferred to
+    # the owner resetting the account each time.
+    dump("券商侧(本运行开始之前)", venue(SYMBOL))
+
     status, started = api("POST", f"/api/v1/runs/{run_id}/start")
     dump("start", {"http": status, "status": (started or {}).get("status")})
 
@@ -219,12 +251,25 @@ def main() -> int:
     after = venue(SYMBOL)
     dump("券商侧(Stop 后)", after)
     venue_after_stop = position_qty(after)
-    if run_filled > 0 and venue_after_stop <= 0 and venue_before > 0:
+    if run_filled <= 0 or venue_before <= 0:
+        # Said as it is: nothing to judge. This branch used to print 「仓位保留」 whenever the venue side
+        # showed no position -- including when the symbol filter had matched nothing at all, which is the
+        # state presses 46552654314 and 46555282845 were actually in. "The holding survived" is a claim
+        # about the venue, and it is the very thing D-21 rules on; it may only be made from a holding the
+        # read actually saw.
+        NOT_COVERED.append(
+            f"Stop 不许清仓未覆盖：本运行成交 {run_filled}，券商侧可见仓位 {venue_before}"
+            " —— 没有可见持仓可判，这不是「仓位保留」"
+        )
+    elif venue_after_stop <= 0:
         FAILURES.append(
             f"Stop 平掉了仓位：本运行成交 {run_filled}，券商持仓从 {venue_before} 变成 {venue_after_stop}"
         )
     else:
-        log(f"Stop 后本运行成交量 {run_filled} / 券商持仓 {venue_after_stop}：仓位保留")
+        log(
+            f"Stop 后本运行成交量 {run_filled} / 券商持仓 {venue_before} → {venue_after_stop}："
+            "仓位保留（两侧都看得见）"
+        )
 
     resting_before = [o for o in before["venue"]["open_orders"] if o.get("symbol") == SYMBOL]
     resting_after = [o for o in after["open_orders"] if o.get("symbol") == SYMBOL]
@@ -244,6 +289,11 @@ def main() -> int:
     requested = (first or {}).get("close_requests") or []
     if not requested:
         FAILURES.append(f"第一次 flatten 没有向券商请求任何平仓：HTTP {status} {first}")
+        # The wait below is skipped, and skipping it silently would hand the run coverage it never
+        # looked at: no close was asked for, so there is no change that could be waited for.
+        NOT_COVERED.append(
+            "平仓后持仓变化未覆盖：第一次 flatten 没有请求任何平仓，就没有可等的变化"
+        )
     else:
         moved = wait_for(
             "券商持仓因为这笔平仓请求发生变化",
@@ -253,6 +303,8 @@ def main() -> int:
         dump("券商侧(第一次平仓后)", venue(SYMBOL))
         if not moved:
             FAILURES.append("第一次 flatten 之后 120s 内券商持仓没有变化")
+        else:
+            log("券商持仓因这次平仓请求发生变化：覆盖并通过")
 
     # --- 5. flatten again: nothing new may be asked for ------------------------------------------
     status, second = api("POST", f"/api/v1/runs/{run_id}/flatten")
@@ -260,6 +312,14 @@ def main() -> int:
     again = (second or {}).get("close_requests") or []
     if again:
         FAILURES.append(f"第二次 flatten 又请求了一次平仓：{again}")
+    elif not requested:
+        # Nothing to compare against: if the first press asked for no close, the second cannot ask again.
+        # Recording that as a pass would be the false green this job exists to catch.
+        NOT_COVERED.append(
+            "重复平仓未覆盖：第一次 flatten 没有请求任何平仓，第二次「没有再请求」是同一前提的必然结果，不构成通过"
+        )
+    else:
+        log("第二次 flatten 没有再请求任何平仓：覆盖并通过")
     if not (second or {}).get("refused"):
         NOT_COVERED.append(
             "第二次 flatten 没有给出任何说明（refused 为空）：一个看起来成功的空响应不该到业主手机上"
@@ -335,14 +395,17 @@ def _finish(run_id: str) -> None:
 
 def _verdict() -> int:
     log("=" * 72)
+    # Both lists always print. A real failure used to return before the not-covered list was ever shown,
+    # so a press with one red line and three unevaluable checks read as "one problem" — the reader had no
+    # way to learn which checks never had a precondition to stand on. The exit code still follows failures.
+    for line in FAILURES:
+        log(f"失败：{line}")
+    for line in NOT_COVERED:
+        log(f"未覆盖：{line}")
     if FAILURES:
-        for line in FAILURES:
-            log(f"失败：{line}")
-        log(f"结论：真实失败 {len(FAILURES)} 条")
+        log(f"结论：真实失败 {len(FAILURES)} 条，另有 {len(NOT_COVERED)} 条未覆盖")
         return 1
     if NOT_COVERED:
-        for line in NOT_COVERED:
-            log(f"未覆盖：{line}")
         log("结论：链路未覆盖 —— 这不是通过")
         # Non-zero, and a different code from a real failure. This job's only product is a verdict, and
         # 链路未覆盖 is not a verdict about the system: exiting 0 would report a conclusion the press

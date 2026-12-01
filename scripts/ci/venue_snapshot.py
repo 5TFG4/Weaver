@@ -37,8 +37,20 @@ def main() -> int:
     client = TradingClient(api_key=api_key, secret_key=api_secret, paper=True)
     positions = [_dump(p) for p in client.get_all_positions()]
     orders = [_dump(o) for o in client.get_orders()]
-    if only is not None:
-        positions = [p for p in positions if p.get("symbol") == only]
+    # Kept before any filtering, and always emitted below. A filter that quietly drops an entry turns an
+    # empty list into a claim about the venue that was never observed -- it only ever means "nothing
+    # matched this spelling". `if only:` rather than `if only is not None` because the driver passes ""
+    # for "no filter", and "" would otherwise match nothing and report an empty account.
+    raw_position_symbols = [p.get("symbol") for p in positions]
+    raw_order_symbols = [o.get("symbol") for o in orders]
+    if only:
+        # Written here on purpose, not imported from the product: the rig reads for itself, and that
+        # independence is what the last two presses paid for. One line duplicated buys it.
+        # Positions: the venue names crypto without the slash -- measured in press 46555282845, which
+        # printed 未过滤符号 ["BTCUSD"] while the filter used "BTC/USD".
+        positions = [p for p in positions if p.get("symbol") == only.replace("/", "")]
+        # Orders: never observed in either spelling. Translating here could only move the rig in an
+        # untested direction, so this filter stays as it is and the unfiltered list below keeps telling.
         orders = [o for o in orders if o.get("symbol") == only]
 
     print(
@@ -53,6 +65,17 @@ def main() -> int:
                     }
                     for p in positions
                 ],
+                # Emitted every time, filtered or not: the symbols the venue actually named, and whether
+                # this run's own filter discarded anything from that list.
+                "unfiltered": {
+                    "filter": only or None,
+                    "position_symbols": raw_position_symbols,
+                    "order_symbols": raw_order_symbols,
+                    "dropped_positions": len(raw_position_symbols) > len(positions),
+                    "dropped_orders": len(raw_order_symbols) > len(orders),
+                    # The two flags above say whether this run's filter discarded something; the raw lists
+                    # beside them are printed whether or not it did. The flags are a detail, not the gate.
+                },
                 "open_orders": [
                     {
                         "id": str(o.get("id")),
