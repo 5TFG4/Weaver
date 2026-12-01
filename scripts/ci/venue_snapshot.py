@@ -73,6 +73,8 @@ def main() -> int:
                     "order_symbols": raw_order_symbols,
                     "dropped_positions": len(raw_position_symbols) > len(positions),
                     "dropped_orders": len(raw_order_symbols) > len(orders),
+                    # The two flags above say whether this run's filter discarded something; the raw lists
+                    # beside them are printed whether or not it did. The flags are a detail, not the gate.
                 },
                 "open_orders": [
                     {

@@ -95,7 +95,10 @@ def venue(symbol: str | None = None) -> Any:
         raise SystemExit(msg)
     items = payload.get("items", []) if isinstance(payload, dict) else []
     positions = [p for p in items if symbol is None or p.get("symbol") == symbol.replace("/", "")]
-    if symbol is not None and len(positions) != len(items):
+    # Unconditional, not "when the filter drops something": once the filter learned the venue's own
+    # spelling it stops dropping anything, and a conditional raw print would go silent exactly then --
+    # which is when a third spelling (BTC/USDT, an asset_id, another endpoint) would first appear.
+    if symbol is not None:
         # Printed, not matched away. A filter that drops a real holding turns `{"positions": []}` into
         # a statement about the venue that was never observed — it only ever said "nothing matched this
         # spelling". The unfiltered symbols are the observation the venue actually returned.
@@ -119,7 +122,7 @@ def venue(symbol: str | None = None) -> Any:
         parsed = json.loads(proc.stdout) if proc.returncode == 0 else {}
         open_orders = parsed.get("open_orders", [])
         unfiltered = parsed.get("unfiltered") or {}
-        if unfiltered.get("dropped_positions") or unfiltered.get("dropped_orders"):
+        if unfiltered:  # same rule as the position list above: the raw list prints every read
             # Named here because the filter lives in two places: the route list above and the snapshot
             # below. 撤单's precondition stays unexplainable unless the order side is printed raw too.
             dump("券商侧未过滤(原始)", unfiltered)
