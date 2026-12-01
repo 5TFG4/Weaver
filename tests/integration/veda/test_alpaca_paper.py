@@ -58,48 +58,45 @@ def api_secret() -> str:
 # The venue lane has been spending real paper orders since it exists, and no line of any log has ever said
 # how many. Twice this week we read our own logs and stated the number wrong. The reviewer's ruling: no
 # automatic cadence for a second spending door until this number prints itself.
-_LANE_SPEND = {"orders": 0, "cleanup": 0}
+def _counted(adapter: AlpacaAdapter, config: pytest.Config, name: str) -> None:
+    """Count one order-shaped venue call. The venue makes an order on each of these.
 
-
-def _counted(adapter: AlpacaAdapter, name: str, bucket: str) -> None:
-    """Count one order-shaped venue call. The venue makes an order on each of these."""
+    ``submit_order`` and ``close_position`` are both order-shaped: at Alpaca the sized close IS the close order
+    (DELETE /positions/{symbol} with a qty), so counting only submits would understate the lane.
+    ``cancel_order`` is not counted: it removes an order, it does not make one.
+    """
     original = getattr(adapter, name)
+    counter = config._venue_lane_spend
 
     async def wrapper(*args, **kwargs):
-        _LANE_SPEND[bucket] += 1
+        counter["orders"] += 1
         return await original(*args, **kwargs)
 
     setattr(adapter, name, wrapper)
 
 
 @pytest.fixture
-async def adapter(api_key: str, api_secret: str) -> AsyncGenerator[AlpacaAdapter]:
+async def adapter(
+    api_key: str, api_secret: str, request: pytest.FixtureRequest
+) -> AsyncGenerator[AlpacaAdapter]:
     """Create a connected adapter with post-test cleanup."""
     a = AlpacaAdapter(api_key=api_key, api_secret=api_secret, paper=True)
     await a.connect()
-    # submit_order and close_position are order-shaped at the venue; close_position IS the close order
-    # (DELETE /positions/{symbol} with a qty), so counting only submit_order would understate the lane.
-    # cancel_order is not counted: it removes an order, it does not make one.
-    _counted(a, "submit_order", "orders")
-    _counted(a, "close_position", "orders")
+    _counted(a, request.config, "submit_order")
+    _counted(a, request.config, "close_position")
     yield a  # type: ignore[misc]
     # close_all_positions already passes cancel_orders=True: one call, and the venue
     # decides what was open.  The deleted cancel_all_orders made this two calls, and
     # the `except Exception: pass` below it turned that deletion into an AttributeError
     # that skipped the flatten in silence while the lane reported 6 passed.
-    _LANE_SPEND["cleanup"] += 1
+    # The teardown's own account-wide call is counted in its own bucket: it does place orders at the venue,
+    # and folding it into the order total would hide what the cleanup costs. The number is reported by
+    # pytest_terminal_summary in this directory's conftest -- not printed here, because a print inside a
+    # passing test is captured and never shown, which is how the first version of this produced no number.
+    request.config._venue_lane_spend["cleanup"] += 1
     await a.close_all_positions()
     await asyncio.sleep(1)
     await a.disconnect()
-    # Printed per test, cumulative, so the last line in the lane is the total and nobody has to add
-    # numbers up from a log. The scope is named in the line: this file's cases. The venue e2e file's cases
-    # are skipped in CI today (they need DB_URL); when they run they will not be in this count, and that
-    # has to stay visible as a gap rather than read as a zero.
-    print(
-        f"\n[lane-spend] 本次车道（本文件用例）累计：{_LANE_SPEND['orders']} 笔下单/平仓，"
-        f"{_LANE_SPEND['cleanup']} 次收尾全账户清理（会撤销并平掉整个账户）",
-        flush=True,
-    )
 
 
 class TestAlpacaConnection:
