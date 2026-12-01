@@ -210,6 +210,13 @@ def main() -> int:
     dump("行情存储（应用自己的刷新产出的）", fresh)
 
     # --- 2. start, and wait for this run's own order to appear ---------------------------------
+    # Read the venue before anything of ours exists. While the spelling is still wrong this prints nothing
+    # extra; once the trading side asks by the name the venue uses, a holding left by an earlier press
+    # becomes visible to the by-symbol read, and "the venue already holds this" would start the press true
+    # for a reason unrelated to this run. Leftovers have to be seen, not absorbed -- and not deferred to
+    # the owner resetting the account each time.
+    dump("券商侧(本运行开始之前)", venue(SYMBOL))
+
     status, started = api("POST", f"/api/v1/runs/{run_id}/start")
     dump("start", {"http": status, "status": (started or {}).get("status")})
 
