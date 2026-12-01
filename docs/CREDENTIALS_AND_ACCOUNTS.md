@@ -65,7 +65,7 @@ isolation, which is the lane's whole purpose, to save paper orders.
 
 - `ALPACA_TEST_*` exists in no workflow, script, or secret store as of this writing. Until it does, **all
   automation still runs on the old paper account**, and that account is still the one being wiped per push.
-- Nothing prints which account a run used (CRED-6). Until then, "which account" is answered by reading workflow
+- The venue cannot say what a key is. The lane log now names the account it empties (status, currency, cash) and our own requested mode, but no field of `GET /v2/account` proves paper-vs-live, and our stack does not carry the account number -- so "which account" is answered from the lane log, and "is this key really paper" is answered by the machine it runs on, not by the venue.
   files, which is exactly what this file is meant to replace.
 - The venue's order-list naming for crypto is still unobserved, so nothing translates symbols on the order
   namespace (`scripts/ci/paper_run.py:274-275` compares them untranslated on purpose).
