@@ -94,6 +94,22 @@ async def adapter(
     # pytest_terminal_summary in this directory's conftest -- not printed here, because a print inside a
     # passing test is captured and never shown, which is how the first version of this produced no number.
     request.config._venue_lane_spend["cleanup"] += 1
+    # Read the account before emptying it, from the venue's own answer, so the log can name what is about to
+    # be flattened. Alpaca's account schema carries no paper flag (docs.alpaca.markets/us/reference/
+    # getaccount-1.md lists the full Account object and `paper` is absent), so this cannot prove paper-vs-live
+    # -- what it names is whose holdings were destroyed. The URL below is labelled as OUR configuration, not as
+    # the venue's answer. No credential, not even a fragment, is read or printed on this path.
+    try:
+        acct = await a.get_account()
+        request.config._venue_lane_spend["account_note"] = (
+            f"状态={acct.status} 币种={acct.currency} 现金={acct.cash}｜账户号本栈未透出"
+            f"（AccountInfo 只有 cash/currency/status，src/veda/models.py:160-168）"
+            f"｜base_url={os.environ.get('ALPACA_PAPER_BASE_URL', '未设置')}（我们的配置，不是券商的回答）"
+        )
+    except Exception as exc:  # noqa: BLE001 -- the identity read must never be what breaks the teardown
+        request.config._venue_lane_spend["account_note"] = (
+            f"读取失败：{type(exc).__name__}（清理仍照常执行）"
+        )
     await a.close_all_positions()
     await asyncio.sleep(1)
     await a.disconnect()
