@@ -116,7 +116,13 @@ def venue(symbol: str | None = None) -> Any:
             check=False,
             timeout=60,
         )
-        open_orders = json.loads(proc.stdout).get("open_orders", []) if proc.returncode == 0 else []
+        parsed = json.loads(proc.stdout) if proc.returncode == 0 else {}
+        open_orders = parsed.get("open_orders", [])
+        unfiltered = parsed.get("unfiltered") or {}
+        if unfiltered.get("dropped_positions") or unfiltered.get("dropped_orders"):
+            # Named here because the filter lives in two places: the route list above and the snapshot
+            # below. 撤单's precondition stays unexplainable unless the order side is printed raw too.
+            dump("券商侧未过滤(原始)", unfiltered)
         if proc.returncode != 0:
             log(
                 f"venue open-order read unavailable, 撤单检查将记为未覆盖: {proc.stderr.strip()[:160]}"
@@ -231,12 +237,25 @@ def main() -> int:
     after = venue(SYMBOL)
     dump("券商侧(Stop 后)", after)
     venue_after_stop = position_qty(after)
-    if run_filled > 0 and venue_after_stop <= 0 and venue_before > 0:
+    if run_filled <= 0 or venue_before <= 0:
+        # Said as it is: nothing to judge. This branch used to print 「仓位保留」 whenever the venue side
+        # showed no position -- including when the symbol filter had matched nothing at all, which is the
+        # state presses 46552654314 and 46555282845 were actually in. "The holding survived" is a claim
+        # about the venue, and it is the very thing D-21 rules on; it may only be made from a holding the
+        # read actually saw.
+        NOT_COVERED.append(
+            f"Stop 不许清仓未覆盖：本运行成交 {run_filled}，券商侧可见仓位 {venue_before}"
+            " —— 没有可见持仓可判，这不是「仓位保留」"
+        )
+    elif venue_after_stop <= 0:
         FAILURES.append(
             f"Stop 平掉了仓位：本运行成交 {run_filled}，券商持仓从 {venue_before} 变成 {venue_after_stop}"
         )
     else:
-        log(f"Stop 后本运行成交量 {run_filled} / 券商持仓 {venue_after_stop}：仓位保留")
+        log(
+            f"Stop 后本运行成交量 {run_filled} / 券商持仓 {venue_before} → {venue_after_stop}："
+            "仓位保留（两侧都看得见）"
+        )
 
     resting_before = [o for o in before["venue"]["open_orders"] if o.get("symbol") == SYMBOL]
     resting_after = [o for o in after["open_orders"] if o.get("symbol") == SYMBOL]
@@ -256,6 +275,11 @@ def main() -> int:
     requested = (first or {}).get("close_requests") or []
     if not requested:
         FAILURES.append(f"第一次 flatten 没有向券商请求任何平仓：HTTP {status} {first}")
+        # The wait below is skipped, and skipping it silently would hand the run coverage it never
+        # looked at: no close was asked for, so there is no change that could be waited for.
+        NOT_COVERED.append(
+            "平仓后持仓变化未覆盖：第一次 flatten 没有请求任何平仓，就没有可等的变化"
+        )
     else:
         moved = wait_for(
             "券商持仓因为这笔平仓请求发生变化",
@@ -265,6 +289,8 @@ def main() -> int:
         dump("券商侧(第一次平仓后)", venue(SYMBOL))
         if not moved:
             FAILURES.append("第一次 flatten 之后 120s 内券商持仓没有变化")
+        else:
+            log("券商持仓因这次平仓请求发生变化：覆盖并通过")
 
     # --- 5. flatten again: nothing new may be asked for ------------------------------------------
     status, second = api("POST", f"/api/v1/runs/{run_id}/flatten")
@@ -278,6 +304,8 @@ def main() -> int:
         NOT_COVERED.append(
             "重复平仓未覆盖：第一次 flatten 没有请求任何平仓，第二次「没有再请求」是同一前提的必然结果，不构成通过"
         )
+    else:
+        log("第二次 flatten 没有再请求任何平仓：覆盖并通过")
     if not (second or {}).get("refused"):
         NOT_COVERED.append(
             "第二次 flatten 没有给出任何说明（refused 为空）：一个看起来成功的空响应不该到业主手机上"

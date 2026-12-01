@@ -37,7 +37,13 @@ def main() -> int:
     client = TradingClient(api_key=api_key, secret_key=api_secret, paper=True)
     positions = [_dump(p) for p in client.get_all_positions()]
     orders = [_dump(o) for o in client.get_orders()]
-    if only is not None:
+    # Kept before any filtering, and always emitted below. A filter that quietly drops an entry turns an
+    # empty list into a claim about the venue that was never observed -- it only ever means "nothing
+    # matched this spelling". `if only:` rather than `if only is not None` because the driver passes ""
+    # for "no filter", and "" would otherwise match nothing and report an empty account.
+    raw_position_symbols = [p.get("symbol") for p in positions]
+    raw_order_symbols = [o.get("symbol") for o in orders]
+    if only:
         positions = [p for p in positions if p.get("symbol") == only]
         orders = [o for o in orders if o.get("symbol") == only]
 
@@ -53,6 +59,15 @@ def main() -> int:
                     }
                     for p in positions
                 ],
+                # Emitted every time, filtered or not: the symbols the venue actually named, and whether
+                # this run's own filter discarded anything from that list.
+                "unfiltered": {
+                    "filter": only or None,
+                    "position_symbols": raw_position_symbols,
+                    "order_symbols": raw_order_symbols,
+                    "dropped_positions": len(raw_position_symbols) > len(positions),
+                    "dropped_orders": len(raw_order_symbols) > len(orders),
+                },
                 "open_orders": [
                     {
                         "id": str(o.get("id")),
