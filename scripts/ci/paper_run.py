@@ -142,7 +142,11 @@ def venue(symbol: str | None = None) -> Any:
 
 
 def position_qty(snapshot: dict[str, Any]) -> float:
-    rows = [p for p in snapshot["positions"] if p.get("symbol") == SYMBOL]
+    # Third site reading a venue symbol, missed when the two filters were taught the venue's spelling:
+    # press 46559595962 held 0.0009975 under BTCUSD (visible in its own dumps) while this line returned
+    # 0.0, which made the 120s position-change check compare 0.0 against 0.0 and report a failure that
+    # never happened. The transform belongs here too, for the same reason: positions only.
+    rows = [p for p in snapshot["positions"] if p.get("symbol") == SYMBOL.replace("/", "")]
     return float(rows[0]["qty"]) if rows else 0.0
 
 
