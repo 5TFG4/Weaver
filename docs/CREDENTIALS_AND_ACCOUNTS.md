@@ -29,7 +29,7 @@ this project's history has happened inside CI. "Cannot reach the broker locally"
 | `test-paper` (new, owned by the owner, named by him 2026-11-30 America/New_York) | `ALPACA_TEST_*` -- **to be created; nothing reads it yet** | The venue lane on every push touching veda; the seeded fast gate; manual presses | Everything. The lane's teardown calls `close_all_positions` once per test: **6 account-wide wipes per lane run** (measured, section 3) |
 | `soak-paper` (the old paper account; rename pending the owner) | `ALPACA_PAPER_*` | Forward paper soak -- the strategy running for observation, the state a human reads | Nothing automated. Once the lane moves off it, **no automated step will ever empty this account**, which is what makes its contents trustworthy evidence |
 
-**Hard rule: no fallback from `ALPACA_TEST_*` to `ALPACA_PAPER_*`.** A destructive caller that cannot find test
+**Hard rule: no fallback from `ALPACA_TEST_*` to `ALPACA_PAPER_*` -- a bottleneck inside one process, not a network boundary.** A destructive caller that cannot find test
 credentials must fail loudly. A fallback would mean some future self-test silently empties the account a human
 is reading, and nothing would light up. This is the same shape as everything else this week: an observation or
 a guard that turns itself off silently is not a guard.
@@ -59,13 +59,13 @@ isolation, which is the lane's whole purpose, to save paper orders.
 | CRED-3 | Measured numbers go into commit messages, not PR bodies -- git keeps them forever and needs no token scope (`gh pr edit` was denied by the token on 2026-11-30 America/New_York) | Reviewer, 2026-12-01 UTC |
 | CRED-4 | Leave the lane's six account-wide cleanups alone; visibility, not optimisation | Reviewer, 2026-12-01 UTC |
 | CRED-5 | A press prints the venue account raw before it starts, and draws no residue conclusion from an empty read | Reviewer, 2026-12-01 UTC, with the measured basis above |
-| CRED-6 | Reports should name the account they ran against (account number last 4, cash, status -- never the key) | Raised 2026-12-01 UTC, **not implemented** -- the field to print is the venue's own `paper` boolean, **pending its own source page**; if it cannot be sourced, the line says "not provided" and prints our own base URL labelled as *our configuration, not the venue's answer*. A name is not a guarantee, and a second name does not fix that |
+| CRED-6 | Reports name the account they ran against: venue-returned status, currency and cash, plus **our own requested mode, labelled as ours**. **The venue cannot prove a key's nature** -- the account schema carries no `paper` attribute ([OpenAPI reference](https://docs.alpaca.markets/us/reference/getaccount-1.md#1)) and `PAPER_ONLY` is only a status value, not a paper-vs-live test; the base URL stays out of the line because nothing in our code reads it (F-8). Never any credential, not even a fragment. | Reviewer, 2026-12-01 UTC; **print implemented, venue flag answered no** |
 
 ## 5) What is not true yet
 
 - `ALPACA_TEST_*` exists in no workflow, script, or secret store as of this writing. Until it does, **all
   automation still runs on the old paper account**, and that account is still the one being wiped per push.
-- Nothing prints which account a run used (CRED-6). Until then, "which account" is answered by reading workflow
+- The venue cannot say what a key is. The lane log now names the account it empties (status, currency, cash) and our own requested mode, but no field of `GET /v2/account` proves paper-vs-live, and our stack does not carry the account number -- so "which account" is answered from the lane log, and "is this key really paper" is answered by the machine it runs on, not by the venue.
   files, which is exactly what this file is meant to replace.
 - The venue's order-list naming for crypto is still unobserved, so nothing translates symbols on the order
   namespace (`scripts/ci/paper_run.py:274-275` compares them untranslated on purpose).
