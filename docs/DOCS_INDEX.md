@@ -6,6 +6,9 @@
 
 ## 1) Entry Layer (Start Here)
 
+- **`CREDENTIALS_AND_ACCOUNTS.md`** -- where every key comes from, which venue account may spend and which may be emptied, and what that costs per run.
+
+
 | Document                           | Responsibility                          | Notes                             |
 | ---------------------------------- | --------------------------------------- | --------------------------------- |
 | [../README.md](../README.md)       | Project intro + quickstart + doc entry  | Keep brief, no deep design detail |
