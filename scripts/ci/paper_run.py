@@ -95,6 +95,18 @@ def venue(symbol: str | None = None) -> Any:
         raise SystemExit(msg)
     items = payload.get("items", []) if isinstance(payload, dict) else []
     positions = [p for p in items if symbol is None or p.get("symbol") == symbol]
+    if symbol is not None and len(positions) != len(items):
+        # Printed, not matched away. A filter that drops a real holding turns `{"positions": []}` into
+        # a statement about the venue that was never observed — it only ever said "nothing matched this
+        # spelling". The unfiltered symbols are the observation the venue actually returned.
+        dump(
+            "券商侧未过滤",
+            {
+                "过滤用的符号": symbol,
+                "未过滤条数": len(items),
+                "未过滤符号": [item.get("symbol") for item in items],
+            },
+        )
 
     try:
         proc = subprocess.run(
@@ -260,6 +272,12 @@ def main() -> int:
     again = (second or {}).get("close_requests") or []
     if again:
         FAILURES.append(f"第二次 flatten 又请求了一次平仓：{again}")
+    elif not requested:
+        # Nothing to compare against: if the first press asked for no close, the second cannot ask again.
+        # Recording that as a pass would be the false green this job exists to catch.
+        NOT_COVERED.append(
+            "重复平仓未覆盖：第一次 flatten 没有请求任何平仓，第二次「没有再请求」是同一前提的必然结果，不构成通过"
+        )
     if not (second or {}).get("refused"):
         NOT_COVERED.append(
             "第二次 flatten 没有给出任何说明（refused 为空）：一个看起来成功的空响应不该到业主手机上"
@@ -335,14 +353,17 @@ def _finish(run_id: str) -> None:
 
 def _verdict() -> int:
     log("=" * 72)
+    # Both lists always print. A real failure used to return before the not-covered list was ever shown,
+    # so a press with one red line and three unevaluable checks read as "one problem" — the reader had no
+    # way to learn which checks never had a precondition to stand on. The exit code still follows failures.
+    for line in FAILURES:
+        log(f"失败：{line}")
+    for line in NOT_COVERED:
+        log(f"未覆盖：{line}")
     if FAILURES:
-        for line in FAILURES:
-            log(f"失败：{line}")
-        log(f"结论：真实失败 {len(FAILURES)} 条")
+        log(f"结论：真实失败 {len(FAILURES)} 条，另有 {len(NOT_COVERED)} 条未覆盖")
         return 1
     if NOT_COVERED:
-        for line in NOT_COVERED:
-            log(f"未覆盖：{line}")
         log("结论：链路未覆盖 —— 这不是通过")
         # Non-zero, and a different code from a real failure. This job's only product is a verdict, and
         # 链路未覆盖 is not a verdict about the system: exiting 0 would report a conclusion the press
