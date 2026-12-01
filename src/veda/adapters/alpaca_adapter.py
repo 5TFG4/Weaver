@@ -29,6 +29,7 @@ import httpx  # noqa: E402
 
 # Alpaca SDK imports (lazy imported in connect())
 try:
+    from alpaca.common.exceptions import APIError
     from alpaca.data.historical import StockHistoricalDataClient
     from alpaca.trading.client import TradingClient
     from alpaca.trading.requests import (
@@ -482,12 +483,22 @@ class AlpacaAdapter(ExchangeAdapter):
         return [self._map_alpaca_position(p) for p in response]
 
     async def get_position(self, symbol: str) -> Position | None:
-        """Get position for a symbol."""
+        """Ask the venue whether it holds a position in ``symbol``.
+
+        ``None`` carries exactly one meaning: the venue answered that nothing is open there. Every other
+        outcome -- a transport failure, a 5xx, a response we cannot read -- is raised, because the caller
+        is ``flatten_run``, and a refusal that says ``the venue reports no position`` has to be a statement
+        the venue actually made. Press 46552654314 printed that sentence for a run whose position had
+        never been successfully asked about: this ``except Exception`` was the reason (F-9's family, on the
+        path that decides whether a holding gets closed).
+        """
         try:
             response = await asyncio.to_thread(self._trading_client.get_open_position, symbol)
-            return self._map_alpaca_position(response)
-        except Exception:
-            return None
+        except APIError as exc:
+            if exc.status_code == 404:
+                return None
+            raise
+        return self._map_alpaca_position(response)
 
     # =========================================================================
     # Market Data
