@@ -27,7 +27,7 @@ this project's history has happened inside CI. "Cannot reach the broker locally"
 | Account | Key pair | What runs here | What it may destroy |
 | --- | --- | --- | --- |
 | `test-paper` (nicknamed by the owner, shown in his Alpaca dashboard 2026-12-14 America/Detroit) | `ALPACA_TEST_API_KEY` / `ALPACA_TEST_API_SECRET` -- **added to Actions secrets 2026-12-15 UTC** | The venue lane and every press authenticate here | **Everything, by design**: the lane's teardown calls `close_all_positions` once per test (6 account-wide wipes per run) and a press flattens positions |
-| `soak-paper` (the old paper account; rename pending the owner) | `ALPACA_PAPER_*` | Forward paper soak -- the strategy running for observation, the state a human reads | Nothing automated. Once the lane moves off it, **no automated step will ever empty this account**, which is what makes its contents trustworthy evidence |
+| `soak-paper` (the old paper account; **renamed by the owner 2026-12-14 America/New_York**) | `ALPACA_PAPER_*` | Forward paper soak -- the strategy running for observation, the state a human reads | Nothing automated. Once the lane moves off it, **no automated step will ever empty this account**, which is what makes its contents trustworthy evidence |
 
 **Hard rule: no fallback from `ALPACA_TEST_*` to `ALPACA_PAPER_*` -- a bottleneck inside one process, not a network boundary.** A destructive caller that cannot find test
 credentials must fail loudly. A fallback would mean some future self-test silently empties the account a human
