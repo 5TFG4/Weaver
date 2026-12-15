@@ -1,9 +1,11 @@
 name: Paper Soak
 
 # A forward paper session on the real venue, with a deliberate restart and a network cut inside it.
-# This is what S4 items 1 and 2 need, and the owner chose the shape on 2026-12-15 (America/Detroit):
-# **we** run it, on the disposable account, because that is the only pair automation is allowed to
-# hold (CRED-1 keeps the soak account out of automation; CRED-2 forbids falling back to it).
+# This is what S4 items 1 and 2 need, on the shape **recorded as `RELIABILITY_PLAN.md` D-25**: the
+# automation runs it, on the disposable account, because that is the only pair automation is allowed
+# to hold (CRED-1 keeps the soak account out of automation; CRED-2 forbids falling back to it). The
+# ruling is cited, not restated here: D-25 carries what the owner actually asked and which option he
+# took, so this file does not have to claim a preference on his behalf to justify itself.
 #
 # **It is a six-hour forward session, not a calendar day.** GitHub's ceiling on one job is 360
 # minutes, and the numbers below leave slack under it rather than pretending the ceiling is not
@@ -132,13 +134,29 @@ jobs:
           done
           echo "the service never became healthy"; tail -40 /tmp/weaver.log; exit 1
 
+      # Said out loud, because it is the one interference that can quietly invalidate the run: the lane
+      # triggered by ``paths:`` clears this same disposable account six times per run, so a merge that
+      # touches ``src/veda/**`` while a soak is in flight reconciles against a state the lane created
+      # underneath it. D-20 refuses an interlock, so the mechanism is this line plus the cell in
+      # CREDENTIALS_AND_ACCOUNTS.md section 3 -- a habit to keep, not a lock to build.
+      - name: Say what is about to be shared
+        run: |
+          echo "A soak is now in flight on the disposable account (${{ github.repository }}, run ${{ github.run_id }})."
+          echo "Do not merge a pull request that trips the venue lane (paths: src/veda/**) while this job runs:"
+          echo "  that lane cancels and flattens the whole account six times per run, and this job's final"
+          echo "  local-to-venue reconciliation would then be measuring the lane's doing, not the soak's."
+          echo "No lock is built for this by ruling (D-20): the account is shared, and the keeping is ours."
+
       - name: Soak, restart, cut, reconcile, flatten
         run: python scripts/ci/paper_soak.py
 
       # The one place in this repository where an artifact is uploaded, and the reason is narrow: the
       # job's postgres container dies with the job, so without an export there is no "day" left to
       # check afterwards and item 2's precondition (that day's bars and config must still exist) cannot
-      # be met at all. What is uploaded is the driver's column whitelists -- symbols, sides, quantities,
+      # be met at all. **The repository is public, so every artifact uploaded to it is public too** --
+      # that fact, not fastidiousness, is why the export is a column whitelist: a widened list here is
+      # not a tidiness problem, it is a publication. Anyone editing EVIDENCE_QUERIES in
+      # ``scripts/ci/paper_soak.py`` should read that as the constraint it is. What is uploaded is the driver's column whitelists -- symbols, sides, quantities,
       # prices, statuses, timestamps, and the run's config -- never a log, never an environment, never
       # an account number. This is the owner's option R2 from 2026-12-15, kept available rather than
       # argued against; the other jobs still upload nothing.

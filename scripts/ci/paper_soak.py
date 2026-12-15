@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 """A forward paper soak with a deliberate restart and a network cut, pressed on the real venue.
 
-This is S4 items 1 and 2 on the shape the owner chose on 2026-12-15 (America/Detroit): **we** run it,
-on the disposable account, because that is the only pair the automation is allowed to hold (CRED-1
-keeps the soak account out of automation, CRED-2 forbids falling back to it). It is therefore a
-**six-hour forward session, not a calendar day** -- GitHub's own ceiling on one job -- and the line
+This is S4 items 1 and 2 on the shape recorded as ``RELIABILITY_PLAN.md`` **D-25**: the automation
+runs it, on the disposable account, because that is the only pair the automation is allowed to hold
+(CRED-1 keeps the soak account out of automation, CRED-2 forbids falling back to it). It is therefore
+a **six-hour forward session, not a calendar day** -- GitHub's own ceiling on one job -- and the line
 says so rather than calling itself a day. Anything longer needs a re-dispatch chain, which is new
-machinery nobody has approved.
+machinery nobody has approved. D-25 also carries the limit that follows from the choice: **a pass here
+does not close the plan's long-horizon soak requirement**, which belongs to the account this job is
+forbidden to touch.
 
 What it does, in order:
 
@@ -178,12 +180,25 @@ def run_state(run_id: str) -> dict[str, Any] | None:
     return body
 
 
-def our_orders() -> list[dict[str, Any]]:
+def our_orders() -> list[dict[str, Any]] | None:
+    """Our own order rows, or ``None`` when the read failed -- the three-state rule the venue side
+    already follows, applied to *our* side, because this is the read that can hand a PASS to a soak
+    that never observed anything.
+
+    ``reconcile`` asks this list whether any of our orders is still working. If the read failed -- the
+    service never came back from the restart drill, the token did not authenticate, the route errored --
+    an empty list answers "nothing is resting", and the soak walks to a verdict it never earned. A
+    payload without an ``items`` key is a shape change in the route, not an empty account (the rule
+    #73 set for the venue helper).
+    """
     status, body = api("GET", "/api/v1/orders?page_size=100")
     if status != 200 or not isinstance(body, dict):
         log(f"order list read: HTTP {status} {str(body)[:180]}")
-        return []
-    return body.get("items") or []
+        return None
+    if "items" not in body:
+        log(f"order list read: no items key in {sorted(body)}")
+        return None
+    return body["items"] or []
 
 
 def venue_position(snapshot: dict[str, Any] | None) -> float | None:
@@ -281,7 +296,12 @@ def restart_service(run_id: str) -> None:
     question. F-11 in the plan is the standing claim under test: ``recover()`` reloads only runs in
     ``running``/``pending``, so a paper run is expected to come back -- and a restart that quietly
     orphaned it is what a forward soak can show and a unit test cannot."""
-    before_orders = {o.get("client_order_id") for o in our_orders()}
+    before_raw = our_orders()
+    if before_raw is None:
+        NOT_COVERED.append(
+            "the restart drill -- our order list could not be read before the restart"
+        )
+    before_orders = {o.get("client_order_id") for o in (before_raw or [])}
     before_position = venue_position(venue_snapshot())
     dump("before restart", {"orders": len(before_orders), "venue_position": before_position})
 
@@ -331,7 +351,12 @@ def restart_service(run_id: str) -> None:
             f"after the deliberate restart the run is {status!r}, not running -- recovery did not bring "
             "it back (plan F-11 claims running/pending runs are reloaded)"
         )
-    after_orders = {o.get("client_order_id") for o in our_orders()}
+    after_raw = our_orders()
+    if after_raw is None:
+        NOT_COVERED.append(
+            "the restart drill -- our order list could not be read after the restart"
+        )
+    after_orders = {o.get("client_order_id") for o in (after_raw or [])}
     born = after_orders - before_orders
     if len(born) > 0:
         # One order per intent survives the restart or this is a duplicate-placement bug. Reported as
@@ -445,11 +470,20 @@ def reconcile() -> None:
     dump("reconciliation (before flatten)", {"ours_net": ours, "venue_position": theirs})
     OBSERVED["ours_net"] = ours
     OBSERVED["venue_position"] = theirs
-    working = [
-        o
-        for o in our_orders()
-        if str(o.get("status", "")).lower() in {"new", "accepted", "partially_filled", "pending"}
-    ]
+    orders = our_orders()
+    if orders is None:
+        NOT_COVERED.append(
+            "the end-of-soak sweep of our own resting orders -- our order list could not be read"
+            " (an unread side is not a zero, and here it is our side)"
+        )
+        working = []
+    else:
+        working = [
+            o
+            for o in orders
+            if str(o.get("status", "")).lower()
+            in {"new", "accepted", "partially_filled", "pending"}
+        ]
     if working:
         FAILURES.append(
             f"{len(working)} of our orders are still working at the end of the soak: "
