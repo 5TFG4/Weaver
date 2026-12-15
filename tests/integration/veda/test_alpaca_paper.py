@@ -102,8 +102,9 @@ async def adapter(
     try:
         acct = await a.get_account()
         request.config._venue_lane_spend["account_note"] = (
-            f"status={acct.status} currency={acct.currency} cash={acct.cash} | the account number is not exposed"
-            f" by this stack (AccountInfo carries cash/currency/status only, src/veda/models.py:160-168)"
+            f"status={acct.status} currency={acct.currency} cash={acct.cash} | this probe does not print the account"
+            f" id, though the model carries one (AccountInfo.account_id, src/veda/models.py:163, filled at"
+            f" src/veda/adapters/alpaca_adapter.py:514)"
             f" | paper={getattr(a, '_paper', 'unknown')} (the mode this side asked for, not the venue's answer"
             f" about what the key really is)"
         )
