@@ -18,6 +18,11 @@ and no resting order existed to cancel. Both print a ``NOT COVERED`` line naming
 ends ``PATH NOT COVERED``, rather than reporting green, because an absence in one probe is not a fact
 about the world.
 
+Four words close every run of this file, and they are what a reader greps for, so they are named here rather
+than left to be rediscovered: ``REAL FAILURE`` (something broke), ``NOT COVERED`` (a path this probe could not judge,
+printed per entry and never as a pass), ``PATH NOT COVERED`` (the run-ending verdict for that state, which exits 2
+rather than 0), and ``VERDICT`` (the prefix on the summary lines). A line carries one marker, not two.
+
 Environment: ``BASE_URL``, ``API_TOKEN``, and the ``ALPACA_PAPER_*`` pair for the venue read-back.
 """
 
@@ -139,7 +144,9 @@ def venue(symbol: str | None = None) -> Any:
             )
     except Exception as exc:  # noqa: BLE001 - a missing SDK must not erase the rest of the run
         open_orders = []
-        log(f"venue open-order read unavailable, the cancel check will be recorded as NOT COVERED: {exc}")
+        log(
+            f"venue open-order read unavailable, the cancel check will be recorded as NOT COVERED: {exc}"
+        )
 
     return {"positions": positions, "open_orders": open_orders}
 
@@ -259,8 +266,10 @@ def main() -> int:
         ORDER_WAIT_SECONDS,
     )
     if not ordered:
-        NOT_COVERED.append(f"PATH NOT COVERED: no order from this run seen inside the {ORDER_WAIT_SECONDS}s window, cause not settled "
-                          "(the crossover of a seeded series is decided by real tape, so it may be timing or it may be the chain)")
+        NOT_COVERED.append(
+            f"the order path -- no order from this run seen inside the {ORDER_WAIT_SECONDS}s window, cause not settled "
+            "(the crossover of a seeded series is decided by real tape, so it may be timing or it may be the chain)"
+        )
         _finish(run_id)
         return _verdict()
 
@@ -286,7 +295,7 @@ def main() -> int:
         # read actually saw.
         NOT_COVERED.append(
             f"Stop must not clear the holding -- this run filled {run_filled}, venue-visible position {venue_before}"
-            " -- there is no visible holding to judge here, and this is not \"holding preserved\""
+            ' -- there is no visible holding to judge here, and this is not "holding preserved"'
         )
     elif venue_after_stop <= 0:
         FAILURES.append(
@@ -306,16 +315,22 @@ def main() -> int:
         )
     elif resting_after:
         dump("orders still resting after Stop", resting_after)
-        FAILURES.append(f"{len(resting_after)} unfilled order(s) still resting on this symbol after Stop")
+        FAILURES.append(
+            f"{len(resting_after)} unfilled order(s) still resting on this symbol after Stop"
+        )
     else:
-        log("there were resting orders before Stop and none after: the cancel step covered and passing")
+        log(
+            "there were resting orders before Stop and none after: the cancel step covered and passing"
+        )
 
     # --- 4. flatten once: the venue must actually be asked, and must act ----------------------
     status, first = api("POST", f"/api/v1/runs/{run_id}/flatten")
     dump("first flatten", {"http": status, "body": first})
     requested = (first or {}).get("close_requests") or []
     if not requested:
-        FAILURES.append(f"the first flatten asked the venue for no close at all: HTTP {status} {first}")
+        FAILURES.append(
+            f"the first flatten asked the venue for no close at all: HTTP {status} {first}"
+        )
         # The wait below is skipped, and skipping it silently would hand the run coverage it never
         # looked at: no close was asked for, so there is no change that could be waited for.
         NOT_COVERED.append(
@@ -391,17 +406,19 @@ def _fresh_bars() -> dict[str, Any] | None:
             timeout=30,
         )
     except Exception as exc:  # noqa: BLE001 - a missing client must be reported, not disguised as "no bars"
-        log(f"bar store read unavailable (this is not \"no bars\"): {exc}")
+        log(f'bar store read unavailable (this is not "no bars"): {exc}')
         return None
     if proc.returncode != 0:
-        log(f"bar store read failed (this is not \"no bars\"): {proc.stderr.strip()[:160]}")
+        log(f'bar store read failed (this is not "no bars"): {proc.stderr.strip()[:160]}')
         return None
 
     try:
         count_raw, age_raw = proc.stdout.strip().split("|")
         count, age = int(count_raw), float(age_raw)
     except ValueError:
-        log(f"bar store returned something unreadable (this is not \"no bars\"): {proc.stdout.strip()[:160]!r}")
+        log(
+            f'bar store returned something unreadable (this is not "no bars"): {proc.stdout.strip()[:160]!r}'
+        )
         return None
 
     if count == 0:

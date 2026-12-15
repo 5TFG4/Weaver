@@ -224,7 +224,7 @@ jobs:
       - name: Note in the log which symbol carries the synthetic bars
         if: inputs.seed_bars
         run: |
-          echo "Bars: synthetic (written into $PAPER_RUN_SYMBOL by this press); orders and fills are the real venue"
+          echo "Bars: synthetic (written into $PAPER_RUN_SYMBOL by this press); orders and fills are the real venue" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Read a venue quote without placing an order
         # This number serves one thing: it turns "how much should this order be" from a guess into a checkable reading. Why 0.005 is still
