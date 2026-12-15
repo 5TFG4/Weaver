@@ -56,8 +56,8 @@ jobs:
           ALPACA_TEST_API_SECRET: ${{ secrets.ALPACA_TEST_API_SECRET }}
         run: |
           if [ -z "$ALPACA_TEST_API_KEY" ] || [ -z "$ALPACA_TEST_API_SECRET" ]; then
-            echo "真实失败: ALPACA_TEST_API_KEY / ALPACA_TEST_API_SECRET 是空的。"
-            echo "本次拒绝运行 -- 绝不退回使用 ALPACA_PAPER_*，那把钥匙连的是老板读结果的账户。"
+            echo "REAL FAILURE: ALPACA_TEST_API_KEY / ALPACA_TEST_API_SECRET are empty."
+            echo "Refusing this run -- never falling back to ALPACA_PAPER_*: that key connects to the account the owner reads results from."
             exit 1
           fi
 
@@ -135,7 +135,7 @@ jobs:
       BASE_URL: http://127.0.0.1:8000
       API_TOKEN: paper-${{ github.run_id }}-${{ github.run_attempt }}
       # 900s was the first guess and it is too short to be a verdict: the press reached fifteen
-      # minutes of a live run with no crossover and could only report 未覆盖. Watch it, do not
+      # minutes of a live run with no crossover and could only report NOT COVERED. Watch it, do not
       # trim it back — a window long enough to trade is the difference between silence and a
       # check that never fired.
       PAPER_RUN_ORDER_WAIT: "2700"
@@ -163,10 +163,10 @@ jobs:
       # own minimum at real prices, not against our synthetic 60000 base -- the order is MARKET, so the venue sets
       # the price and the venue's floor is what binds. No pre-check in the product: copying the venue's minimum
       # into our code rots the day they change it.
-      # 固定 0.015（Astra 裁定：不做自动定量，报价只作观察）。为什么是这个数：券商在拒单文本里写下 $10 下限
-      # （code 40310000），实测 ask=1354.5（2026-12-15T07:02:01Z）时 0.015 ≈ $20.3。这条数的有效期是有条件的：
-      # ETH 低于约 $667 时 0.015 名义额会掉到 $10 以下，按压会再次被拒——那时报价那行会自己说明原因，
-      # 不需要在这里加预检。真行情按压仍用 0.001（BTC 量级本身远高于下限）。
+      # Fixed 0.015 (Astra's ruling: no automatic sizing, the quote stays observation only). Why this number: the venue writes
+      # a $10 floor into its own rejection text (code 40310000), and at a measured ask=1354.5 (2026-12-15T07:02:01Z) 0.015 is ~$20.3.
+      # The number is conditional: below about $667 ETH the 0.015 notional drops under $10 and the press is refused again -- the quote
+      # line states that reason by itself, so no pre-check goes here. A real-tape press keeps 0.001 (BTC is far above the floor).
       PAPER_RUN_QTY: ${{ inputs.seed_bars && '0.015' || '0.001' }}
 
     steps:
@@ -178,8 +178,8 @@ jobs:
           ALPACA_TEST_API_SECRET: ${{ secrets.ALPACA_TEST_API_SECRET }}
         run: |
           if [ -z "$ALPACA_TEST_API_KEY" ] || [ -z "$ALPACA_TEST_API_SECRET" ]; then
-            echo "真实失败: ALPACA_TEST_API_KEY / ALPACA_TEST_API_SECRET 是空的。"
-            echo "本次拒绝运行 -- 绝不退回使用 ALPACA_PAPER_*，那把钥匙连的是老板读结果的账户。"
+            echo "REAL FAILURE: ALPACA_TEST_API_KEY / ALPACA_TEST_API_SECRET are empty."
+            echo "Refusing this run -- never falling back to ALPACA_PAPER_*: that key connects to the account the owner reads results from."
             exit 1
           fi
 
@@ -223,36 +223,37 @@ jobs:
       # bars this run traded were ours. Passed to the driver by name, not left to live only in the run inputs.
       - name: Note in the log which symbol carries the synthetic bars
         if: inputs.seed_bars
-        run: echo "K线：合成（$PAPER_RUN_SYMBOL，由本次按压写入）；下单与成交为真券商" >> "$GITHUB_STEP_SUMMARY"
+        run: |
+          echo "Bars: synthetic (written into $PAPER_RUN_SYMBOL by this press); orders and fills are the real venue" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Read a venue quote without placing an order
-        # 这个数只为一件事服务：把"这一单该下多少数量"从猜测变成一个可核对的读数。为什么 0.005 仍被 40310000 拒，
-        # 我们不知道——不拿它推任何因果（Astra 驳回了我那句"说明一直在拿假基数猜真价"，驳回成立）。取证位置按她的裁定：
-        # **不看自己的行情库**——那里混着我们写的合成 K 线，最新收盘
-        # 既不保证来自真行情、也不是拒单那一刻的价格。端点出处：
+        # This number serves one thing: it turns "how much should this order be" from a guess into a checkable reading. Why 0.005 is still
+        # refused by 40310000 we do not know, and nothing causal is drawn from it (Astra rejected my line "so we have been guessing a real
+        # price off a fake base"; the rejection stands). Where the evidence comes from, per her ruling: **not our own bar store** -- it holds
+        # the synthetic bars we wrote, so its newest close is neither guaranteed real nor the price at the moment of the refusal. Endpoint:
         # https://docs.alpaca.markets/us/reference/cryptolatestquotes-1
-        # 报价既不保证成交也不保证被接受；它不是最小金额预检，也不进任何判据。读不到只喊一声，不把 job 弄红；
-        # 任何凭据片段都不打印。
+        # A quote guarantees neither a fill nor acceptance; it is not a minimum-notional pre-check and it enters no verdict. An unreadable
+        # quote only says so, it does not redden the job; no fragment of any credential is ever printed.
         env:
           QUOTE_KEY: ${{ secrets.ALPACA_TEST_API_KEY }}
           QUOTE_SECRET: ${{ secrets.ALPACA_TEST_API_SECRET }}
         run: |
-          python3 - <<'PY' || echo "券商报价：读取不可用（这不改变按压结果）"
+          python3 - <<'PY' || echo "Venue quote: read unavailable (this does not change the press result)"
           import json, os, urllib.parse, urllib.request
-          # 实测：quote() 默认 safe="/"，所以 URL 里是 symbols=ETH/USD 原样斜杠（与券商文档示例 symbols=BTC/USD 一致），
-          # 不是 %2F。上一版提交信息把这件事写成了"已编码"，那是不实描述，见后续提交的更正。
+          # Measured: quote() defaults to safe="/", so the URL carries symbols=ETH/USD with a literal slash (as in the venue's own example
+          # symbols=BTC/USD), not %2F. The previous commit message described this as "encoded", which was untrue; see the later correction.
           url = ("https://data.alpaca.markets/v1beta3/crypto/us/latest/quotes?symbols="
                  + urllib.parse.quote(os.environ["PAPER_RUN_SYMBOL"]))
           req = urllib.request.Request(url, headers={"APCA-API-KEY-ID": os.environ["QUOTE_KEY"],
                                                      "APCA-API-SECRET-KEY": os.environ["QUOTE_SECRET"]})
           quotes = json.load(urllib.request.urlopen(req, timeout=30))["quotes"] or {}
-          # 只看我们请求的那一个品种；空响应 / 缺这个品种 都要出声，不能安静地退 0（Astra：沉默等于没观察）。
+          # Look only at the symbol we asked for; an empty response and a missing symbol both have to speak, not exit 0 quietly (Astra: silence is no observation).
           sym = os.environ["PAPER_RUN_SYMBOL"]
           q = quotes.get(sym)
           if q is None:
-              print(f"券商报价：未返回该品种报价（{sym}；返回了几个键：{sorted(quotes)}）—— 不改变按压判据")
+              print(f"Venue quote: no quote returned for the requested symbol ({sym}; keys returned: {sorted(quotes)}) -- the press verdict is unchanged")
           else:
-              print(f"券商报价（不下单；不保证成交，也不保证被接受）：{sym} ask={q.get('ap')} bid={q.get('bp')} 时间={q.get('t')}")
+              print(f"Venue quote (no order placed; no fill guaranteed, no acceptance guaranteed): {sym} ask={q.get('ap')} bid={q.get('bp')} time={q.get('t')}")
           PY
 
       - name: Drive one paper run over the real API
@@ -267,13 +268,13 @@ jobs:
         # "no order appeared" could not be told apart from "the strategy was never fed". Printed to
         # the job log, never uploaded: artifacts persist and are unmasked, which is the rule here.
         run: |
-          echo "服务日志总行数：$(wc -l < /tmp/weaver.log || echo "读取不可用：wc（服务可能没起来，日志文件不存在）")"
-          # 0 命中是一次有效读数，不能标成"读取不可用"（Astra 驳回我上一版的写法）：先问文件在不在，
-          # 真读不到才喊；在就读，grep 自己退 1 也不影响，|| true 让那个 0 原样留下。
-          if [ -r /tmp/weaver.log ]; then echo "liveness 相关行数：$(grep -cE 'liveness' /tmp/weaver.log || true)"; else echo "liveness 相关行数：读取不可用（/tmp/weaver.log 不存在或不可读）"; fi
-          # 这里而不是 _verdict 里：上一次按压根本没走到判据（驱动被自己的异常打断），判据里的报告就跟着一起没了。
-          # psql 的连接参数用本 job 已有的 PG* 环境变量，跟灌线脚本走同一条路径。只报数，不写推断（Astra）。
-          echo "行情库（根数 / 最新时间；根数不证明数据来源）：$(psql -Atc "select count(*), max(timestamp) from bars where symbol='${PAPER_RUN_SYMBOL}' and timeframe='1m'" 2>&1 || echo "读取不可用：psql（仪表坏了不该变成按压失败，但必须留下字）")"
+          echo "Service log total lines: $(wc -l < /tmp/weaver.log || echo "read unavailable: wc (the service may never have started, no log file)")"
+          # A 0 hit is a valid reading and must not be labelled "read unavailable" (Astra rejected my previous wording): first ask whether the file
+          # is there and only cry when it truly cannot be read; when it is, read it -- grep exiting 1 changes nothing, || true keeps that 0 as it is.
+          if [ -r /tmp/weaver.log ]; then echo "liveness line count: $(grep -cE 'liveness' /tmp/weaver.log || true)"; else echo "liveness line count: read unavailable (/tmp/weaver.log missing or unreadable)"; fi
+          # Here, not in the verdict: the last press never reached the verdict at all (the driver died on its own exception), and the report living
+          # inside the verdict went missing with it. psql uses this job's own PG* env vars, the same path the seeding script takes. Numbers only, no inference (Astra).
+          echo "Bar store (rows / newest timestamp; a row count proves nothing about provenance): $(psql -Atc "select count(*), max(timestamp) from bars where symbol='${PAPER_RUN_SYMBOL}' and timeframe='1m'" 2>&1 || echo "read unavailable: psql (a broken gauge must not become a press failure, but it has to leave a line)")"
           grep -E "liveness|Traceback|ERROR|bars" /tmp/weaver.log | tail -80 || true
           echo "--- tail 40 ---"
           tail -40 /tmp/weaver.log || true

@@ -1,8 +1,14 @@
 """The venue names a crypto position ``BTCUSD``; we asked it ``BTC/USD`` and called its answer the truth.
 
-Measured, not invented — press 46555282845, 2026-12-01, the raw print the rig was rebuilt to produce::
+Measured, not invented — press 46555282845, 2026-12-01, the raw print the rig was rebuilt to produce. It is quoted
+as it actually printed, in the language it printed in: the rig's own output has been English since 2026-12-15, and an
+archived line is not rewritten to look tidy. Earlier in this file's life the translation went the wrong way and this
+line was rendered into English under the heading "the raw print" -- that is a fabricated observation, corrected here::
 
     券商侧未过滤 = {"过滤用的符号": "BTC/USD", "未过滤条数": 1, "未过滤符号": ["BTCUSD"]}
+
+    (in English: venue side, unfiltered = {"symbol used to filter": "BTC/USD", "unfiltered row count": 1,
+    "unfiltered symbols": ["BTCUSD"]})
 
 The venue held the position the whole time under its own name. ``get_open_position("BTC/USD")`` found
 nothing, ``get_position`` turned that "nothing" into ``None`` (before #37 it turned *every* failure into

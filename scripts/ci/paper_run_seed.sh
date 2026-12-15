@@ -54,26 +54,26 @@ FROM win"
 # would be describing the real tape, not our bars. RETURNING emits only what landed.
 SEED_OUT="$("${PSQL[@]}" -At -v "sym=$SYMBOL" -v "tf=$TIMEFRAME" <<<"$SEED_SQL" 2>&1)"
 if [ $? -ne 0 ]; then
-  echo "真实失败: 灌 K 线这条 SQL 没能执行（这不是没有 K 线）：$SEED_OUT"
+  echo "REAL FAILURE: the seeding SQL did not execute at all (this is not \"no bars\"): $SEED_OUT"
   exit 1
 fi
 LANDED="$(printf '%s\n' "$SEED_OUT" | grep -c '^1$')"
 if [ "$LANDED" -lt 50 ]; then
-  echo "真实失败: 本次只落库 $LANDED/50 根 -- 撞上了已存在的 $(basename "$TIMEFRAME") K线并被静默丢弃，"
-  echo "真实失败: 后面的形状检查描述的是别人的行情，不是我们写的，本次按压不算覆盖"
+  echo "REAL FAILURE: only $LANDED/50 bars landed -- they collided with existing $(basename "$TIMEFRAME") bars and were dropped silently,"
+  echo "REAL FAILURE: the shape checks below would describe someone else's tape, not bars we wrote; this press is not covered"
   exit 1
 fi
 IFS='|' read -r TOTAL WAS_BELOW ABOVE_NOW FAST SLOW < <(
   "${PSQL[@]}" -At -F '|' -v "sym=$SYMBOL" -v "tf=$TIMEFRAME" <<<"$CHECK_SQL"
 )
-echo "K线：本次写入 $LANDED/50 根；库里 $SYMBOL/$TIMEFRAME 共 ${TOTAL:-读不到} 根（慢窗口 $SLOW_PERIOD）；前一根 快<=慢 ${WAS_BELOW:-?}，最新一根 快>慢 ${ABOVE_NOW:-?}（快 ${FAST:-?} / 慢 ${SLOW:-?}）"
+echo "BARS: $LANDED/50 written by this run; the store holds ${TOTAL:-unreadable} rows of $SYMBOL/$TIMEFRAME (slow window $SLOW_PERIOD); previous bar fast<=slow ${WAS_BELOW:-?}, newest bar fast>slow ${ABOVE_NOW:-?} (fast ${FAST:-?} / slow ${SLOW:-?})"
 
 if [ "${TOTAL:-0}" -lt "$SLOW_PERIOD" ]; then
-  echo "真实失败: 灌的 K 线没有落库（被去重丢弃），库里的少于慢窗口（${TOTAL:-0} < $SLOW_PERIOD），策略窗口根本填不满"
+  echo "REAL FAILURE: the seeded bars did not land (dropped by dedup) -- the store holds fewer rows than the slow window (${TOTAL:-0} < $SLOW_PERIOD), so the strategy window never fills"
   exit 1
 fi
 if [ "$WAS_BELOW" != "t" ] || [ "$ABOVE_NOW" != "t" ]; then
-  echo "真实失败: 灌出来的形状没有产生新交叉（不是已在上方便宜行事 -- 策略只对刚发生的交叉动手），本次按压不算覆盖"
+  echo "REAL FAILURE: the seeded shape produced no fresh cross (not \"already above\" -- the strategy acts only on a cross that just happened), so this press is not covered"
   exit 1
 fi
-echo "K线由本次按压写入（合成，落库与交叉已核实）；下单与成交为真券商"
+echo "BARS were written by this press (synthetic; landing and cross verified); orders and fills come from the real venue"

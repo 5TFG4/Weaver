@@ -25,13 +25,14 @@ def pytest_terminal_summary(terminalreporter: Any, exitstatus: int, config: Any)
     if spend is None:  # pragma: no cover - pytest_configure always runs first
         return
     terminalreporter.write_line(
-        f"[lane-spend] 本次车道累计：{spend['orders']} 笔下单/平仓（被计数包裹的调用；"
-        f"未走适配器的路径不计入），{spend['cleanup']} 次收尾全账户清理（会撤销并平掉整个账户）"
+        f"[lane-spend] lane total this run: {spend['orders']} order/close calls (calls wrapped by the counter; "
+        f"paths that bypass the adapter are not counted), {spend['cleanup']} end-of-run account-wide cleanups "
+        f"(each cancels and flattens the whole account)"
     )
     # The cleanup is account-wide, so the count alone is not the fact that matters: the reader needs to
     # know WHICH account was emptied. This line answers "was the account I was watching wiped?" from the
     # lane log, without anyone opening a workflow file. Venue-returned fields only, plus our own base URL
     # labelled as ours -- and no credential of any kind, not even a fragment of one.
     terminalreporter.write_line(
-        f"[lane-account] 被清理的账户：{spend['account_note'] or '未执行（没有用例真正连上券商）'}"
+        f"[lane-account] account cleared: {spend['account_note'] or 'not executed (no case actually reached the venue)'}"
     )
