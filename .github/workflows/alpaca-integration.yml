@@ -163,7 +163,11 @@ jobs:
       # own minimum at real prices, not against our synthetic 60000 base -- the order is MARKET, so the venue sets
       # the price and the venue's floor is what binds. No pre-check in the product: copying the venue's minimum
       # into our code rots the day they change it.
-      PAPER_RUN_QTY: ${{ inputs.seed_bars && '0.005' || '0.001' }}
+      # 固定 0.015（Astra 裁定：不做自动定量，报价只作观察）。为什么是这个数：券商在拒单文本里写下 $10 下限
+      # （code 40310000），实测 ask=1354.5（2026-12-15T07:02:01Z）时 0.015 ≈ $20.3。这条数的有效期是有条件的：
+      # ETH 低于约 $667 时 0.015 名义额会掉到 $10 以下，按压会再次被拒——那时报价那行会自己说明原因，
+      # 不需要在这里加预检。真行情按压仍用 0.001（BTC 量级本身远高于下限）。
+      PAPER_RUN_QTY: ${{ inputs.seed_bars && '0.015' || '0.001' }}
 
     steps:
       # Hard failure, not a skip: an empty TEST pair must never end up running against whatever paper pair
