@@ -26,7 +26,7 @@ this project's history has happened inside CI. "Cannot reach the broker locally"
 
 | Account | Key pair | What runs here | What it may destroy |
 | --- | --- | --- | --- |
-| `test-paper` (new, owned by the owner, named by him 2026-11-30 America/New_York) | `ALPACA_TEST_*` -- **to be created; nothing reads it yet** | The venue lane on every push touching veda; the seeded fast gate; manual presses | Everything. The lane's teardown calls `close_all_positions` once per test: **6 account-wide wipes per lane run** (measured, section 3) |
+| `test-paper` (new, owned by the owner, named by him 2026-11-30 America/New_York) | `ALPACA_TEST_*` -- **to be created; nothing reads it yet** | The venue lane on a push touching any of its three trigger paths (``src/veda/**``, ``tests/integration/veda/**``, or ``alpaca-integration.yml`` itself, :16-17/:21-22); the seeded fast gate; manual presses | Everything. The lane's teardown calls `close_all_positions` once per test: **6 account-wide wipes per lane run** (measured, section 3) |
 | `soak-paper` (the old paper account; rename pending the owner) | `ALPACA_PAPER_*` | Forward paper soak -- the strategy running for observation, the state a human reads | Nothing automated. Once the lane moves off it, **no automated step will ever empty this account**, which is what makes its contents trustworthy evidence |
 
 **Hard rule: no fallback from `ALPACA_TEST_*` to `ALPACA_PAPER_*` -- a bottleneck inside one process, not a network boundary.** A destructive caller that cannot find test
@@ -38,7 +38,7 @@ a guard that turns itself off silently is not a guard.
 
 | Door | Cost per run | Source |
 | --- | --- | --- |
-| Venue lane (`alpaca-paper`) | **6 order-shaped calls + 6 account-wide cleanups** | `[lane-spend] 本次车道累计：6 笔下单/平仓（被计数包裹的调用；未走适配器的路径不计入），6 次收尾全账户清理（会撤销并平掉整个账户）` -- run `46566898264`, job `142368017849`, head `f5e452ef4b230fd5737e43a1e69119be0b470cf2` |
+| Venue lane (`alpaca-paper`), triggered by any of the three paths named in section 2 | **6 order-shaped calls + 6 account-wide cleanups** | `[lane-spend] 本次车道累计：6 笔下单/平仓（被计数包裹的调用；未走适配器的路径不计入），6 次收尾全账户清理（会撤销并平掉整个账户）` -- run `46566898264`, job `142368017849`, head `f5e452ef4b230fd5737e43a1e69119be0b470cf2` |
 | Seeded fast gate | designed at **<= 2 orders/run** (about 30-60/month, paper). No separate counter: the orders are already visible in the press's own `本运行订单` line | Not built yet |
 | Real-market press | <= 2 (one entry, one close) | Press `46559595962`: one buy filled at 60300.5, one close |
 
@@ -55,7 +55,7 @@ isolation, which is the lane's whole purpose, to save paper orders.
 | # | Ruling | Given |
 | --- | --- | --- |
 | CRED-1 | Split accounts by blast radius: destructive automation on `test-paper`, human-facing soak on `soak-paper` | Owner, 2026-11-30 America/New_York |
-| CRED-2 | No fallback between the two pairs; absent test credentials is a hard failure | Reviewer, 2026-12-01 UTC -- **signed**. Its basis is measured, not hoped: `ALPACA_TEST_*` exists nowhere yet (section 5), so **as of today every push touching veda runs its destructive teardown against the account the owner is reading** -- that is the real form of key-mixing, not a hypothetical |
+| CRED-2 | No fallback between the two pairs; absent test credentials is a hard failure | Reviewer, 2026-12-01 UTC -- **signed**. Its basis is measured, not hoped: `ALPACA_TEST_*` exists nowhere yet (section 5), so **as of today every push touching one of the lane's three trigger paths -- src/veda/**, tests/integration/veda/**, or the workflow file itself (alpaca-integration.yml:16-17, :21-22) -- runs its account-wide teardown against the account the owner is reading, so a test-only change costs the same 6 + 6** -- that is the real form of key-mixing, not a hypothetical |
 | CRED-3 | Measured numbers go into commit messages, not PR bodies -- git keeps them forever and needs no token scope (`gh pr edit` was denied by the token on 2026-11-30 America/New_York) | Reviewer, 2026-12-01 UTC |
 | CRED-4 | Leave the lane's six account-wide cleanups alone; visibility, not optimisation | Reviewer, 2026-12-01 UTC |
 | CRED-5 | A press prints the venue account raw before it starts, and draws no residue conclusion from an empty read | Reviewer, 2026-12-01 UTC, with the measured basis above |
