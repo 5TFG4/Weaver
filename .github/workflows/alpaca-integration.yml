@@ -167,7 +167,9 @@ jobs:
       # （code 40310000），实测 ask=1354.5（2026-12-15T07:02:01Z）时 0.015 ≈ $20.3。这条数的有效期是有条件的：
       # ETH 低于约 $667 时 0.015 名义额会掉到 $10 以下，按压会再次被拒——那时报价那行会自己说明原因，
       # 不需要在这里加预检。真行情按压仍用 0.001（BTC 量级本身远高于下限）。
-      PAPER_RUN_QTY: ${{ inputs.seed_bars && '0.015' || '0.001' }}
+      PAPER_RUN_QTY: '0.0001'   # F-42 的红：故意低于券商自己写下的 \$10 最小名义额（0.0001 ETH ≈ \$0.14）。
+      # 这一按不是缺陷也不是按压失败，那是那条检查的 RED：券商的 code/message 只能真取，本地伪造不算证据。
+      # 它永不成交、零成本、可无限重放。这条分支不合入 dev。
 
     steps:
       # Hard failure, not a skip: an empty TEST pair must never end up running against whatever paper pair
