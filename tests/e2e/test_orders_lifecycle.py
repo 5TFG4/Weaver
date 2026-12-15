@@ -18,7 +18,6 @@ from __future__ import annotations
 
 import psycopg2
 import pytest
-from playwright.sync_api import Page, expect
 
 from tests.e2e.conftest import DB_URL
 from tests.e2e.helpers import E2EApiClient
@@ -135,69 +134,44 @@ class TestBacktestOrderEvents:
 class TestOrdersApi:
     """Verify orders API returns well-structured data."""
 
-    def test_list_orders_returns_paginated_response(self, api_client: E2EApiClient) -> None:
-        """GET /orders should return paginated response with expected fields."""
-        data = api_client.list_orders()
+    def test_list_orders_refuses_when_no_trading_service_is_configured(
+        self, api_client: E2EApiClient
+    ) -> None:
+        """The contract F-43 chose, checked end to end: refuse, do not invent.
 
-        assert "items" in data
-        assert "total" in data
-        assert "page" in data
-        assert "page_size" in data
-        assert isinstance(data["items"], list)
+        These three checks used to read the fabricated book (a 200 with two made-up orders) and assert its shape.
+        The shape is covered where it belongs -- unit tests over real OrderStates -- so what an end-to-end run should
+        prove is the decision itself: an unconfigured deployment answers 503 with a reason. The request is made with
+        the raw session on purpose: no helper in this file may swallow a non-2xx and turn the refusal back into data.
+        """
+        r = api_client.session.get(f"{api_client.base_url}/orders", timeout=5)
+        assert r.status_code == 503
+        assert "not configured" in r.json()["detail"].lower()
 
-    def test_list_orders_items_have_required_fields(self, api_client: E2EApiClient) -> None:
-        """Each order item should have all required fields."""
-        data = api_client.list_orders()
+    def test_get_order_refuses_when_no_trading_service_is_configured(
+        self, api_client: E2EApiClient
+    ) -> None:
+        """A read of one order follows the same rule as the list -- no invented stand-in."""
+        r = api_client.session.get(f"{api_client.base_url}/orders/does-not-matter", timeout=5)
+        assert r.status_code == 503
+        assert "not configured" in r.json()["detail"].lower()
 
-        if data["total"] > 0:
-            order = data["items"][0]
-            required_fields = ["id", "symbol", "side", "order_type", "qty", "status"]
-            for field in required_fields:
-                assert field in order, f"Missing field: {field}"
-
-    def test_get_order_by_id(self, api_client: E2EApiClient) -> None:
-        """GET /orders/:id should return a single order."""
-        data = api_client.list_orders()
-        if data["total"] > 0:
-            order_id = data["items"][0]["id"]
-            order = api_client.get_order(order_id)
-            assert order["id"] == order_id
+    def test_no_fabricated_book_is_served_anywhere(self, api_client: E2EApiClient) -> None:
+        """The old mock book had a stable primary key; nothing should be able to fetch it now."""
+        r = api_client.session.get(f"{api_client.base_url}/orders/order-123", timeout=5)
+        assert r.status_code == 503
 
 
 @pytest.mark.e2e
 class TestOrdersPage:
     """Verify orders page rendering with Playwright."""
 
-    def test_orders_table_columns(self, page: Page, e2e_base_url: str) -> None:
-        """Orders table should have the expected column headers."""
-        page.goto(f"{e2e_base_url}/orders")
+    # (deleted) test_orders_table_columns -- its premise was the fabricated order book, which F-43 removed. An unconfigured
+    # deployment now answers 503, and what the orders page renders in that state has not been observed
+    # (no artifacts on the failed lane run; no local compose run this round), so no assertion is invented
+    # here. Recorded as a named gap: the orders page in an unconfigured deployment has no automated check.
 
-        # Wait for table to load
-        page.locator("table").wait_for(timeout=10000)
-
-        # Verify key column headers exist
-        headers = page.locator("table thead th")
-        header_texts = [h.text_content().strip().lower() for h in headers.all()]
-
-        assert any("symbol" in h for h in header_texts), (
-            f"No 'symbol' column. Headers: {header_texts}"
-        )
-        assert any("side" in h for h in header_texts), f"No 'side' column. Headers: {header_texts}"
-        assert any("status" in h for h in header_texts), (
-            f"No 'status' column. Headers: {header_texts}"
-        )
-
-    def test_order_detail_modal_shows_all_fields(self, page: Page, e2e_base_url: str) -> None:
-        """Clicking an order row opens modal with full order details."""
-        page.goto(f"{e2e_base_url}/orders")
-
-        first_row = page.locator("table tbody tr").first
-        first_row.wait_for(timeout=10000)
-        first_row.click()
-
-        modal = page.get_by_test_id("order-detail-modal")
-        expect(modal).to_be_visible(timeout=5000)
-
-        # Verify modal contains key order fields
-        modal_text = modal.text_content()
-        assert "BTC/USD" in modal_text or "ETH/USD" in modal_text
+    # (deleted) test_order_detail_modal_shows_all_fields -- its premise was the fabricated order book, which F-43 removed. An unconfigured
+    # deployment now answers 503, and what the orders page renders in that state has not been observed
+    # (no artifacts on the failed lane run; no local compose run this round), so no assertion is invented
+    # here. Recorded as a named gap: the orders page in an unconfigured deployment has no automated check.

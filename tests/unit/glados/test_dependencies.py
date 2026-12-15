@@ -15,7 +15,6 @@ from src.glados.dependencies import (
     get_broadcaster,
     get_domain_router,
     get_event_log,
-    get_order_service,
     get_run_manager,
     get_settings,
     get_veda_service,
@@ -57,18 +56,8 @@ class TestGetRunManager:
         assert result is app.state.run_manager
 
 
-class TestGetOrderService:
-    """Tests for get_order_service dependency."""
-
-    def test_returns_order_service_from_app_state(self) -> None:
-        """get_order_service returns app.state.order_service."""
-        app = MagicMock()
-        app.state.order_service = MagicMock(name="order_service")
-        request = create_mock_request(app)
-
-        result = get_order_service(request)
-
-        assert result is app.state.order_service
+# (deleted) TestGetOrderService -- get_order_service is gone: the mock order book is no longer mounted
+# on the app, so there is no dependency to resolve (F-43).
 
 
 class TestGetBarRepository:

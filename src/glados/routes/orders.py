@@ -10,7 +10,7 @@ from decimal import Decimal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 
-from src.glados.dependencies import get_order_service, get_veda_service
+from src.glados.dependencies import get_veda_service
 from src.glados.schemas import (
     OrderCreate,
     OrderListResponse,
@@ -25,7 +25,7 @@ from src.glados.schemas import (
 from src.glados.schemas import (
     OrderType as SchemaType,
 )
-from src.glados.services.order_service import MockOrderService, Order
+from src.glados.services.order_service import Order
 from src.veda import VedaService
 from src.veda.models import (
     OrderIntent,
@@ -157,36 +157,24 @@ async def list_orders(
     order_status: SchemaStatus | None = Query(default=None, alias="status"),
     page: int = Query(default=1, ge=1, description="Page number (1-based)"),
     page_size: int = Query(default=50, ge=1, le=200, description="Items per page"),
-    veda_service: VedaService | None = Depends(get_veda_service),
-    order_service: MockOrderService = Depends(get_order_service),
+    veda_service: VedaService = Depends(_require_veda_service),
 ) -> OrderListResponse:
     """
-    List orders with optional filters and pagination.
+    List orders from the configured trading service; refuse when there is none. F-43.
 
-    C-04: Uses VedaService when available (live/paper trading),
-    falls back to MockOrderService for demo/test mode.
-    N-10: Accepts page and page_size query params.
+    There used to be a fallback that answered 200 with MockOrderService's invented orders when trading was not
+    configured. It is gone: a reader cannot tell a fabricated order from a real one, and a read must not be less
+    honest than the POST next to it, which already returns 503 (see create_order). No demo-mode flag was added --
+    that would only make the fabrication configurable instead of removed.
     """
-    if veda_service is not None:
-        state_status = VedaOrderStatus(order_status.value) if order_status is not None else None
-        states = await veda_service.list_orders(run_id=run_id, status=state_status)
-        total = len(states)
-        start = (page - 1) * page_size
-        end = start + page_size
-        paginated = states[start:end]
-        return OrderListResponse(
-            items=[_state_to_response(s) for s in paginated],
-            total=total,
-            page=page,
-            page_size=page_size,
-        )
-
-    orders, total = await order_service.list(run_id=run_id, status=order_status)
+    state_status = VedaOrderStatus(order_status.value) if order_status is not None else None
+    states = await veda_service.list_orders(run_id=run_id, status=state_status)
+    total = len(states)
     start = (page - 1) * page_size
     end = start + page_size
-    paginated = orders[start:end]  # type: ignore[assignment]
+    paginated = states[start:end]
     return OrderListResponse(
-        items=[_order_to_response(o) for o in paginated],  # type: ignore[arg-type]
+        items=[_state_to_response(s) for s in paginated],
         total=total,
         page=page,
         page_size=page_size,
@@ -196,30 +184,20 @@ async def list_orders(
 @router.get("/{order_id}", response_model=OrderResponse)
 async def get_order(
     order_id: str,
-    veda_service: VedaService | None = Depends(get_veda_service),
-    order_service: MockOrderService = Depends(get_order_service),
+    veda_service: VedaService = Depends(_require_veda_service),
 ) -> OrderResponse:
     """
-    Get order by ID.
+    Get order by ID from the configured trading service; refuse when there is none. F-43.
 
-    C-04: Uses VedaService when available, falls back to MockOrderService.
+    Same rule as the list: no fabricated answer and no demo-mode flag -- 503 like create_order.
     """
-    if veda_service is not None:
-        state = await veda_service.get_order(order_id)
-        if state is None:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail=f"Order not found: {order_id}",
-            )
-        return _state_to_response(state)
-
-    order = await order_service.get(order_id)
-    if order is None:
+    state = await veda_service.get_order(order_id)
+    if state is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Order not found: {order_id}",
         )
-    return _order_to_response(order)
+    return _state_to_response(state)
 
 
 @router.post("/{order_id}/sync", response_model=OrderResponse)

@@ -124,11 +124,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     # Startup - Always-initialized services (no DB required)
     # =========================================================================
 
-    # OrderService (mock, always available)
-    from src.glados.services.order_service import MockOrderService
-
-    app.state.order_service = MockOrderService()
-    logger.info("OrderService initialized")
+    # F-43: no mock order book is mounted on the app any more. The order routes answer from VedaService or
+    # return 503; MockOrderService still exists for tests that want a stand-in, it just is not reachable over HTTP.
 
     # No market-data client here.  P2-0 (F-6) removed ``app.state.market_data_service``:
     # it held an invented-candle generator, nothing ever replaced it, and the live path

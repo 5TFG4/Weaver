@@ -12,7 +12,6 @@ from fastapi import Request
 from src.config import WeaverConfig
 from src.events.log import EventLog
 from src.glados.services.domain_router import DomainRouter
-from src.glados.services.order_service import MockOrderService
 from src.glados.services.run_manager import RunManager
 from src.glados.sse_broadcaster import SSEBroadcaster
 from src.marvin.strategy_loader import PluginStrategyLoader
@@ -30,11 +29,6 @@ def get_settings(request: Request) -> WeaverConfig:
 def get_run_manager(request: Request) -> RunManager:
     """Get RunManager from app state."""
     return request.app.state.run_manager  # type: ignore[no-any-return]
-
-
-def get_order_service(request: Request) -> MockOrderService:
-    """Get OrderService from app state."""
-    return request.app.state.order_service  # type: ignore[no-any-return]
 
 
 def get_bar_repository(request: Request) -> BarRepository | None:

@@ -12,6 +12,7 @@ from decimal import Decimal
 from unittest.mock import AsyncMock
 from uuid import uuid4
 
+import pytest
 from fastapi.testclient import TestClient
 
 from src.veda.models import (
@@ -25,6 +26,41 @@ from src.veda.models import (
 # =============================================================================
 # Helpers
 # =============================================================================
+
+
+@pytest.fixture(autouse=True)
+def _trading_service_configured(client: TestClient):
+    """Orders have exactly one path now (F-43): a configured trading service. Default the module's client to one, so
+    tests about pagination, shaping and status filters stay what they say on the tin instead of silently becoming
+    tests about the fabricated mock book that used to answer here. The two F-43 refusal tests opt out by putting
+    None back on the app state.
+
+    Answers are built from real OrderStates -- the same object the live path produces -- not from MockOrderService's
+    invented order-123.
+    """
+    mock_veda = AsyncMock()
+    book = [
+        _make_order_state("order-1"),
+        _make_order_state("order-2", run_id="run-2", status=OrderStatus.SUBMITTED),
+    ]
+
+    async def _list(run_id=None, status=None):
+        """Honour the two filters the endpoint exposes, so a filter test filters something real."""
+        out = [
+            s
+            for s in book
+            if (run_id is None or s.run_id == run_id) and (status is None or s.status == status)
+        ]
+        return out
+
+    async def _get(order_id: str):
+        return next((s for s in book if s.client_order_id == order_id), None)
+
+    mock_veda.list_orders.side_effect = _list
+    mock_veda.get_order.side_effect = _get
+    client.app.state.veda_service = mock_veda  # type: ignore[union-attr]
+    yield
+    client.app.state.veda_service = None  # type: ignore[union-attr]
 
 
 def _make_order_state(
@@ -95,14 +131,16 @@ class TestGetOrderEndpoint:
 
     def test_returns_order(self, client: TestClient) -> None:
         """GET /orders/{id} should return order details."""
-        response = client.get("/api/v1/orders/order-123")
+        response = client.get("/api/v1/orders/order-1")
 
         assert response.status_code == 200
-        assert response.json()["id"] == "order-123"
+        # The identity a caller can act on is client_order_id -- the venue-facing one. The old assertion pinned
+        # MockOrderService's invented primary key ("order-123"), which is exactly the fabricated book F-43 removes.
+        assert response.json()["client_order_id"] == "order-1"
 
     def test_order_has_required_fields(self, client: TestClient) -> None:
         """Order response should have required fields."""
-        response = client.get("/api/v1/orders/order-123")
+        response = client.get("/api/v1/orders/order-1")
         data = response.json()
 
         assert "id" in data
@@ -155,11 +193,25 @@ class TestListOrdersVedaPath:
 
         client.app.state.veda_service = None  # type: ignore[union-attr]
 
-    def test_list_falls_back_to_mock_when_veda_absent(self, client: TestClient) -> None:
-        """Without VedaService, list_orders still returns from MockOrderService."""
-        # veda_service is None by default in test config
+    def test_list_refuses_when_veda_absent(self, client: TestClient) -> None:
+        """No VedaService means no orders to report -- refuse, never answer with invented ones. F-43.
+
+        Today this endpoint answers 200 with two fabricated orders (order-123 / run-123) whenever trading is not
+        configured, which is indistinguishable to a reader from a real empty-ish book. The neighbour POST already
+        refuses with 503 (src/glados/routes/orders.py:100-103); a read must not be less honest than a write, so the
+        fallback goes away rather than gaining a demo-mode flag. RED today for exactly the reason in the old name:
+        it "still returns" 200.
+        """
+        client.app.state.veda_service = None  # type: ignore[union-attr]  # the point of this test
         response = client.get("/api/v1/orders")
-        assert response.status_code == 200
+        assert response.status_code == 503
+        assert "not configured" in response.json()["detail"].lower()
+
+    def test_get_refuses_when_veda_absent(self, client: TestClient) -> None:
+        """A single-order read must refuse too, not hand back the mock's order-123."""
+        client.app.state.veda_service = None  # type: ignore[union-attr]  # the point of this test
+        response = client.get("/api/v1/orders/order-1")
+        assert response.status_code == 503
 
 
 class TestGetOrderVedaPath:
@@ -189,11 +241,6 @@ class TestGetOrderVedaPath:
         assert response.status_code == 404
 
         client.app.state.veda_service = None  # type: ignore[union-attr]
-
-    def test_get_falls_back_to_mock_when_veda_absent(self, client: TestClient) -> None:
-        """Without VedaService, get_order reads from MockOrderService."""
-        response = client.get("/api/v1/orders/order-123")
-        assert response.status_code == 200
 
 
 class TestOrdersPagination:
