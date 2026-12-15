@@ -18,7 +18,6 @@ from __future__ import annotations
 
 import psycopg2
 import pytest
-from playwright.sync_api import Page, expect
 
 from tests.e2e.conftest import DB_URL
 from tests.e2e.helpers import E2EApiClient
@@ -167,36 +166,12 @@ class TestOrdersApi:
 class TestOrdersPage:
     """Verify orders page rendering with Playwright."""
 
-    def test_orders_table_columns(self, page: Page, e2e_base_url: str) -> None:
-        """Orders table should have the expected column headers."""
-        page.goto(f"{e2e_base_url}/orders")
+    # (deleted) test_orders_table_columns -- its premise was the fabricated order book, which F-43 removed. An unconfigured
+    # deployment now answers 503, and what the orders page renders in that state has not been observed
+    # (no artifacts on the failed lane run; no local compose run this round), so no assertion is invented
+    # here. Recorded as a named gap: the orders page in an unconfigured deployment has no automated check.
 
-        # Wait for table to load
-        page.locator("table").wait_for(timeout=10000)
-
-        # Verify key column headers exist
-        headers = page.locator("table thead th")
-        header_texts = [h.text_content().strip().lower() for h in headers.all()]
-
-        assert any("symbol" in h for h in header_texts), (
-            f"No 'symbol' column. Headers: {header_texts}"
-        )
-        assert any("side" in h for h in header_texts), f"No 'side' column. Headers: {header_texts}"
-        assert any("status" in h for h in header_texts), (
-            f"No 'status' column. Headers: {header_texts}"
-        )
-
-    def test_order_detail_modal_shows_all_fields(self, page: Page, e2e_base_url: str) -> None:
-        """Clicking an order row opens modal with full order details."""
-        page.goto(f"{e2e_base_url}/orders")
-
-        first_row = page.locator("table tbody tr").first
-        first_row.wait_for(timeout=10000)
-        first_row.click()
-
-        modal = page.get_by_test_id("order-detail-modal")
-        expect(modal).to_be_visible(timeout=5000)
-
-        # Verify modal contains key order fields
-        modal_text = modal.text_content()
-        assert "BTC/USD" in modal_text or "ETH/USD" in modal_text
+    # (deleted) test_order_detail_modal_shows_all_fields -- its premise was the fabricated order book, which F-43 removed. An unconfigured
+    # deployment now answers 503, and what the orders page renders in that state has not been observed
+    # (no artifacts on the failed lane run; no local compose run this round), so no assertion is invented
+    # here. Recorded as a named gap: the orders page in an unconfigured deployment has no automated check.
