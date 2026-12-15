@@ -43,6 +43,13 @@ on:
           - BTC/USD
           - ETH/USD
 
+# Every workflow in this repository carries this block; omitting it here was an oversight of mine, and CodeQL caught it as an
+# unresolved review conversation (which, with ``required_conversation_resolution`` on ``dev``, is also what blocked the
+# merge -- a policy that turns "say less with a broader token" from advice into a gate). Nothing this job does needs
+# write access: it reads the checkout, runs a press, and uploads one artifact via its own runtime token.
+permissions:
+  contents: read
+
 jobs:
   paper-soak:
     runs-on: ubuntu-latest
