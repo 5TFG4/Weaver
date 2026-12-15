@@ -158,6 +158,12 @@ jobs:
       # shape into it would make a later real press report a crossover we wrote. ETH/USD is allowed by the
       # strategy's own enum; BTC/USD stays the untouched measuring stick.
       PAPER_RUN_SYMBOL: ${{ inputs.seed_bars && 'ETH/USD' || 'BTC/USD' }}
+      # 0.001 ETH is ~$3 and the venue refuses it outright: reject_reason code 40310000 "cost basis must be >=
+      # minimal amount of order 10" (its own words, run 49464748101). The quantity is sized to clear the venue's
+      # own minimum at real prices, not against our synthetic 60000 base -- the order is MARKET, so the venue sets
+      # the price and the venue's floor is what binds. No pre-check in the product: copying the venue's minimum
+      # into our code rots the day they change it.
+      PAPER_RUN_QTY: ${{ inputs.seed_bars && '0.005' || '0.001' }}
 
     steps:
       # Hard failure, not a skip: an empty TEST pair must never end up running against whatever paper pair

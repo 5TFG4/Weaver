@@ -52,6 +52,7 @@ TOKEN = os.environ["API_TOKEN"]
 
 FAILURES: list[str] = []
 NOT_COVERED: list[str] = []
+VENUE_REJECTS: list[str] = []
 
 
 def log(message: str) -> None:
@@ -154,7 +155,16 @@ def run_orders(run_id: str) -> list[dict[str, Any]]:
     status, payload = api("GET", f"/api/v1/orders?run_id={run_id}&page_size=200")
     if status != 200:
         raise SystemExit(f"order read failed: HTTP {status} {payload}")
-    return list(payload.get("items", []))
+    orders = list(payload.get("items", []))
+    # The venue answers a rejection with a code and a sentence, and until today that answer never reached the
+    # verdict: run 49464748101 carried code 40310000 ("cost basis must be >= minimal amount of order 10") in the
+    # log while the verdict line said only 未覆盖. "The venue refused us" and "there was nothing to evaluate" are
+    # two different facts; reading them as one costs the whole point of pressing.
+    for o in orders:
+        if o.get("status") == "rejected":
+            reason = o.get("reject_reason") or {}
+            VENUE_REJECTS.append(f"{o.get('id')} code={reason.get('code')} message={reason.get('message')!r}")
+    return orders
 
 
 def filled_total(run_id: str) -> float:
@@ -402,6 +412,8 @@ def _verdict() -> int:
     # Both lists always print. A real failure used to return before the not-covered list was ever shown,
     # so a press with one red line and three unevaluable checks read as "one problem" — the reader had no
     # way to learn which checks never had a precondition to stand on. The exit code still follows failures.
+    for line in VENUE_REJECTS:
+        log(f"券商拒单：{line}")
     for line in FAILURES:
         log(f"失败：{line}")
     for line in NOT_COVERED:
