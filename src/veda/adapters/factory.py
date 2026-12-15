@@ -56,11 +56,18 @@ def create_adapter_for_mode(
 
     Args:
         credentials: AlpacaCredentials (None if using mock)
-        use_mock: Force mock adapter even if credentials provided
+        use_mock: Request the mock venue explicitly -- the only way to get it
 
     Returns:
         ExchangeAdapter instance
     """
-    if use_mock or credentials is None or not credentials.is_configured:
+    if use_mock:
+        # A mock venue is allowed only when somebody says so. Declaring it is a configuration; inferring it from
+        # missing keys is how invented orders and invented prices reach a money surface (F-43, one layer down).
         return create_mock_adapter()
+    if credentials is None or not credentials.is_configured:
+        raise ValueError(
+            "Exchange credentials not configured: pass use_mock=True to run against a mock venue, "
+            "otherwise refuse instead of inventing a broker."
+        )
     return create_alpaca_adapter(credentials)

@@ -135,33 +135,32 @@ class TestBacktestOrderEvents:
 class TestOrdersApi:
     """Verify orders API returns well-structured data."""
 
-    def test_list_orders_returns_paginated_response(self, api_client: E2EApiClient) -> None:
-        """GET /orders should return paginated response with expected fields."""
-        data = api_client.list_orders()
+    def test_list_orders_refuses_when_no_trading_service_is_configured(
+        self, api_client: E2EApiClient
+    ) -> None:
+        """The contract F-43 chose, checked end to end: refuse, do not invent.
 
-        assert "items" in data
-        assert "total" in data
-        assert "page" in data
-        assert "page_size" in data
-        assert isinstance(data["items"], list)
+        These three checks used to read the fabricated book (a 200 with two made-up orders) and assert its shape.
+        The shape is covered where it belongs -- unit tests over real OrderStates -- so what an end-to-end run should
+        prove is the decision itself: an unconfigured deployment answers 503 with a reason. The request is made with
+        the raw session on purpose: no helper in this file may swallow a non-2xx and turn the refusal back into data.
+        """
+        r = api_client.session.get(f"{api_client.base_url}/orders", timeout=5)
+        assert r.status_code == 503
+        assert "not configured" in r.json()["detail"].lower()
 
-    def test_list_orders_items_have_required_fields(self, api_client: E2EApiClient) -> None:
-        """Each order item should have all required fields."""
-        data = api_client.list_orders()
+    def test_get_order_refuses_when_no_trading_service_is_configured(
+        self, api_client: E2EApiClient
+    ) -> None:
+        """A read of one order follows the same rule as the list -- no invented stand-in."""
+        r = api_client.session.get(f"{api_client.base_url}/orders/does-not-matter", timeout=5)
+        assert r.status_code == 503
+        assert "not configured" in r.json()["detail"].lower()
 
-        if data["total"] > 0:
-            order = data["items"][0]
-            required_fields = ["id", "symbol", "side", "order_type", "qty", "status"]
-            for field in required_fields:
-                assert field in order, f"Missing field: {field}"
-
-    def test_get_order_by_id(self, api_client: E2EApiClient) -> None:
-        """GET /orders/:id should return a single order."""
-        data = api_client.list_orders()
-        if data["total"] > 0:
-            order_id = data["items"][0]["id"]
-            order = api_client.get_order(order_id)
-            assert order["id"] == order_id
+    def test_no_fabricated_book_is_served_anywhere(self, api_client: E2EApiClient) -> None:
+        """The old mock book had a stable primary key; nothing should be able to fetch it now."""
+        r = api_client.session.get(f"{api_client.base_url}/orders/order-123", timeout=5)
+        assert r.status_code == 503
 
 
 @pytest.mark.e2e
