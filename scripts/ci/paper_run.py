@@ -412,11 +412,14 @@ def _verdict() -> int:
     # Both lists always print. A real failure used to return before the not-covered list was ever shown,
     # so a press with one red line and three unevaluable checks read as "one problem" — the reader had no
     # way to learn which checks never had a precondition to stand on. The exit code still follows failures.
-    # The number that decides a question the reviewer refused to guess at: if the store holds more than the 50
+    # The count, printed without a verdict attached to it. A row count cannot name its own source: >50 means
+    # rows beyond what the seed wrote arrived from somewhere, and only in a CI job (fresh database, seed and
+    # ingest as the only writers) does "somewhere" narrow to the app itself. Against a long-lived database the
+    # same number would mean nothing at all. Read it together with 本次写入 N/50 and the timestamp below.
     # bars the seed wrote, real bars are landing and the flip is a timing question; if it holds exactly 50, they
     # are not, and the next thing to read is the run record's own symbol list. Unconditional -- and _fresh_bars
     # logs "一根都没有" rather than nothing, so an empty store cannot hide behind silence.
-    log("收尾时行情存储（>50 表示运行期间真 bar 在落库）：")
+    log("收尾时行情存储（只报数与最新时间；根数不证明数据来源）：")
     _fresh_bars()
     for line in VENUE_REJECTS:
         log(f"券商拒单：{line}")
