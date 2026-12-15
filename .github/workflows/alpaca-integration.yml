@@ -133,6 +133,11 @@ jobs:
       PGUSER: weaver
       PGPASSWORD: weaver
       PGDATABASE: weaver_paper
+      # Synthetic bars live in their own symbol. A seeded press must not put our 50 closes into BTC/USD 1m --
+      # that is the one instrument the real-tape press, the soak and the liveness line all read, and mixing our
+      # shape into it would make a later real press report a crossover we wrote. ETH/USD is allowed by the
+      # strategy's own enum; BTC/USD stays the untouched measuring stick.
+      PAPER_RUN_SYMBOL: ${{ inputs.seed_bars && 'ETH/USD' || 'BTC/USD' }}
 
     steps:
       - uses: actions/checkout@v6
@@ -171,6 +176,11 @@ jobs:
       - name: Seed bars (synthetic; orders and fills stay real)
         if: inputs.seed_bars
         run: bash scripts/ci/paper_run_seed.sh
+      # The verdict line is what gets quoted into reports, so it has to carry the half-truth itself: whether the
+      # bars this run traded were ours. Passed to the driver by name, not left to live only in the run inputs.
+      - name: Note in the log which symbol carries the synthetic bars
+        if: inputs.seed_bars
+        run: echo "K线：合成（$PAPER_RUN_SYMBOL，由本次按压写入）；下单与成交为真券商" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Drive one paper run over the real API
         run: python scripts/ci/paper_run.py

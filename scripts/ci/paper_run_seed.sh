@@ -33,7 +33,8 @@ SELECT :'sym', :'tf',
 FROM generate_series(0, 49) AS g,
      LATERAL (SELECT 60000 + CASE WHEN g <= 47 THEN 10 * (47 - g)
                                   ELSE 240 * (g - 47) END AS p) AS s
-ON CONFLICT (symbol, timeframe, timestamp) DO NOTHING"
+ON CONFLICT (symbol, timeframe, timestamp) DO NOTHING
+RETURNING 1"
 
 CHECK_SQL="
 WITH win AS (
@@ -47,14 +48,25 @@ SELECT count(*),
 FROM win"
 
 # Observation is unconditional: the numbers print whether or not anything is wrong.
-if ! "${PSQL[@]}" -At -F '|' -v "sym=$SYMBOL" -v "tf=$TIMEFRAME" <<<"$SEED_SQL" >/dev/null; then
-  echo "真实失败: 灌 K 线这条 SQL 没能执行（这不是没有 K 线）"
+# Count the rows THIS call actually wrote, not the rows the store happens to hold.
+# Under ON CONFLICT DO NOTHING a colliding row is dropped silently, and a whole-store
+# count would still read >= slow window with the shape booleans true -- because they
+# would be describing the real tape, not our bars. RETURNING emits only what landed.
+SEED_OUT="$("${PSQL[@]}" -At -v "sym=$SYMBOL" -v "tf=$TIMEFRAME" <<<"$SEED_SQL" 2>&1)"
+if [ $? -ne 0 ]; then
+  echo "真实失败: 灌 K 线这条 SQL 没能执行（这不是没有 K 线）：$SEED_OUT"
+  exit 1
+fi
+LANDED="$(printf '%s\n' "$SEED_OUT" | grep -c '^1$')"
+if [ "$LANDED" -lt 50 ]; then
+  echo "真实失败: 本次只落库 $LANDED/50 根 -- 撞上了已存在的 $(basename "$TIMEFRAME") K线并被静默丢弃，"
+  echo "真实失败: 后面的形状检查描述的是别人的行情，不是我们写的，本次按压不算覆盖"
   exit 1
 fi
 IFS='|' read -r TOTAL WAS_BELOW ABOVE_NOW FAST SLOW < <(
   "${PSQL[@]}" -At -F '|' -v "sym=$SYMBOL" -v "tf=$TIMEFRAME" <<<"$CHECK_SQL"
 )
-echo "K线：库里 $SYMBOL/$TIMEFRAME 共 ${TOTAL:-读不到} 根（慢窗口 $SLOW_PERIOD）；前一根 快<=慢 ${WAS_BELOW:-?}，最新一根 快>慢 ${ABOVE_NOW:-?}（快 ${FAST:-?} / 慢 ${SLOW:-?}）"
+echo "K线：本次写入 $LANDED/50 根；库里 $SYMBOL/$TIMEFRAME 共 ${TOTAL:-读不到} 根（慢窗口 $SLOW_PERIOD）；前一根 快<=慢 ${WAS_BELOW:-?}，最新一根 快>慢 ${ABOVE_NOW:-?}（快 ${FAST:-?} / 慢 ${SLOW:-?}）"
 
 if [ "${TOTAL:-0}" -lt "$SLOW_PERIOD" ]; then
   echo "真实失败: 灌的 K 线没有落库（被去重丢弃），库里的少于慢窗口（${TOTAL:-0} < $SLOW_PERIOD），策略窗口根本填不满"
