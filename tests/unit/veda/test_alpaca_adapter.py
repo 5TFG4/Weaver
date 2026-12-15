@@ -513,6 +513,49 @@ class TestAlpacaAdapterErrorHandling:
         assert result.success is False
         assert result.status == OrderStatus.REJECTED
 
+    async def test_submit_order_carries_the_venue_reason_on_a_200_rejection(self) -> None:
+        """A venue that answers 200 with status=rejected must hand us its reason, not just the label.
+
+        Measured shape, quoted from the venue: {"code":40310000,"message":"cost basis must be >= minimal amount of
+        order 10"} -- it arrived while pressing (run 49464748101, F-42). Today the adapter's success return reads
+        only ``id`` and ``status`` (src/veda/adapters/alpaca_adapter.py:328-334), so this returns success=True with
+        no reason, and every surface downstream -- HTTP field, event, the red badge -- shows a rejection with an
+        empty reason. This test is RED for exactly that reason and must go green without inventing any code table:
+        we move the venue's own sentence, we do not classify it.
+        """
+        from types import SimpleNamespace
+
+        from src.veda.adapters.alpaca_adapter import AlpacaAdapter
+
+        adapter = AlpacaAdapter(api_key="test-key", api_secret="test-secret", paper=True)
+        venue_answer = SimpleNamespace(
+            id="8b5ede49-7050-5c99-8121-c455d3c530a5",
+            status="rejected",
+            reject_reason='{"code":40310000,"message":"cost basis must be >= minimal amount of order 10"}',
+        )
+        mock_client = create_autospec(TradingClient, instance=True)
+        mock_client.submit_order.return_value = venue_answer
+        adapter._trading_client = mock_client
+        adapter._connected = True
+
+        intent = OrderIntent(
+            run_id="test-run",
+            client_order_id=str(uuid4()),
+            symbol="ETH/USD",
+            side=OrderSide.BUY,
+            order_type=OrderType.MARKET,
+            qty=Decimal("0.0001"),
+            limit_price=None,
+            stop_price=None,
+            time_in_force=TimeInForce.DAY,
+        )
+
+        result = await adapter.submit_order(intent)
+
+        assert result.status == OrderStatus.REJECTED
+        assert result.success is False
+        assert "40310000" in (result.error_message or ""), result.error_message
+
 
 # ============================================================================
 # Test: Async Thread Wrapping (N-04)

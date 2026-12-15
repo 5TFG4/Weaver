@@ -327,10 +327,25 @@ class AlpacaAdapter(ExchangeAdapter):
             # Submit to Alpaca (SDK expects a single OrderRequest object)
             response = await asyncio.to_thread(self._trading_client.submit_order, order_request)
 
+            status = self._map_alpaca_status(response.status)
+            if status is OrderStatus.REJECTED:
+                # The venue answered HTTP 200 and refused the order in its own sentence -- today we kept the label
+                # and threw the sentence away, so every surface downstream (the reject_reason column, the orders.*
+                # event, the UI badge) rendered a rejection with an empty reason. F-42.
+                # Move the venue's words; do not classify them. No code table, no "which refusals are fatal" list:
+                # Alpaca's codes are theirs to define and theirs to change.
+                reason = getattr(response, "reject_reason", None) or response.status
+                return OrderSubmitResult(
+                    success=False,
+                    exchange_order_id=str(response.id),
+                    status=status,
+                    error_message=str(reason),
+                )
+
             return OrderSubmitResult(
                 success=True,
                 exchange_order_id=str(response.id),
-                status=self._map_alpaca_status(response.status),
+                status=status,
             )
 
         except Exception as e:
