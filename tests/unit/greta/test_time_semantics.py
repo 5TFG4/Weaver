@@ -1,7 +1,7 @@
 """
 Time Semantics (F-3 / F-19) — D3 permanent tests.
 
-Convention under test, from ``docs/RELIABILITY_PLAN.md`` F-3 and the D3 方案:
+Convention under test, from ``docs/RELIABILITY_PLAN.md`` F-3 and the D3 proposal:
 ``ClockTick.ts`` is the **open** of the bar that is forming (``glados/clock/base.py:29``,
 ``glados/clock/realtime.py:68-80``).  At tick T a strategy may therefore only see bars
 whose ``timestamp`` is strictly **before** T, a position is marked with the current bar's
@@ -335,7 +335,7 @@ class TestFillRulesInvariant:
 
     This is the one test in the file that was **green before D3, on purpose**: fills were
     already honest for market orders at ``open``, so it guards a regression rather than
-    demonstrating the defect (the D3 方案 heading that called all four tests red-first was
+    demonstrating the defect (the D3 proposal heading that called all four tests red-first was
     wrong about this one; ruling 2026-11-28: keep it as written).
 
     It is **still green after D-12, and that is its other job now.**  P2-1 defers a fill by a
