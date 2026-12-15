@@ -222,8 +222,9 @@ jobs:
         run: echo "K线：合成（$PAPER_RUN_SYMBOL，由本次按压写入）；下单与成交为真券商" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Read a venue quote without placing an order
-        # 这个数只为一件事服务：给"这一单该下多少数量"一个来自券商的价格（0.005 仍被 40310000 拒，说明我们一直
-        # 在拿假基数猜真价）。取证位置按 Astra 的裁定：**不看自己的行情库**——那里混着我们写的合成 K 线，最新收盘
+        # 这个数只为一件事服务：把"这一单该下多少数量"从猜测变成一个可核对的读数。为什么 0.005 仍被 40310000 拒，
+        # 我们不知道——不拿它推任何因果（Astra 驳回了我那句"说明一直在拿假基数猜真价"，驳回成立）。取证位置按她的裁定：
+        # **不看自己的行情库**——那里混着我们写的合成 K 线，最新收盘
         # 既不保证来自真行情、也不是拒单那一刻的价格。端点出处：
         # https://docs.alpaca.markets/us/reference/cryptolatestquotes-1
         # 报价既不保证成交也不保证被接受；它不是最小金额预检，也不进任何判据。读不到只喊一声，不把 job 弄红；
@@ -240,8 +241,13 @@ jobs:
                  + urllib.parse.quote(os.environ["PAPER_RUN_SYMBOL"]))
           req = urllib.request.Request(url, headers={"APCA-API-KEY-ID": os.environ["QUOTE_KEY"],
                                                      "APCA-API-SECRET-KEY": os.environ["QUOTE_SECRET"]})
-          quotes = json.load(urllib.request.urlopen(req, timeout=30))["quotes"]
-          for sym, q in quotes.items():
+          quotes = json.load(urllib.request.urlopen(req, timeout=30))["quotes"] or {}
+          # 只看我们请求的那一个品种；空响应 / 缺这个品种 都要出声，不能安静地退 0（Astra：沉默等于没观察）。
+          sym = os.environ["PAPER_RUN_SYMBOL"]
+          q = quotes.get(sym)
+          if q is None:
+              print(f"券商报价：未返回该品种报价（{sym}；返回了几个键：{sorted(quotes)}）—— 不改变按压判据")
+          else:
               print(f"券商报价（不下单；不保证成交，也不保证被接受）：{sym} ask={q.get('ap')} bid={q.get('bp')} 时间={q.get('t')}")
           PY
 
