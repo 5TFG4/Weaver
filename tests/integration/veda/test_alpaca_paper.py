@@ -102,13 +102,14 @@ async def adapter(
     try:
         acct = await a.get_account()
         request.config._venue_lane_spend["account_note"] = (
-            f"状态={acct.status} 币种={acct.currency} 现金={acct.cash}｜账户号本栈未透出"
-            f"（AccountInfo 只有 cash/currency/status，src/veda/models.py:160-168）"
-            f"｜paper={getattr(a, '_paper', '未知')}（这是我们这一侧请求的模式，不是券商对钥匙真身的回答）"
+            f"status={acct.status} currency={acct.currency} cash={acct.cash} | the account number is not exposed"
+            f" by this stack (AccountInfo carries cash/currency/status only, src/veda/models.py:160-168)"
+            f" | paper={getattr(a, '_paper', 'unknown')} (the mode this side asked for, not the venue's answer"
+            f" about what the key really is)"
         )
     except Exception as exc:  # noqa: BLE001 -- the identity read must never be what breaks the teardown
         request.config._venue_lane_spend["account_note"] = (
-            f"读取失败：{type(exc).__name__}（清理仍照常执行）"
+            f"read failed: {type(exc).__name__} (the cleanup still runs as usual)"
         )
     await a.close_all_positions()
     await asyncio.sleep(1)

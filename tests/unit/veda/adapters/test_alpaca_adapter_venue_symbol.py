@@ -2,7 +2,7 @@
 
 Measured, not invented — press 46555282845, 2026-12-01, the raw print the rig was rebuilt to produce::
 
-    券商侧未过滤 = {"过滤用的符号": "BTC/USD", "未过滤条数": 1, "未过滤符号": ["BTCUSD"]}
+    venue side, unfiltered = {"symbol used to filter": "BTC/USD", "unfiltered row count": 1, "unfiltered symbols": ["BTCUSD"]}
 
 The venue held the position the whole time under its own name. ``get_open_position("BTC/USD")`` found
 nothing, ``get_position`` turned that "nothing" into ``None`` (before #37 it turned *every* failure into

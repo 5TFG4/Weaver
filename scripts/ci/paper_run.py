@@ -14,8 +14,9 @@ Four things count as a real failure, stated before the code that checks them:
 4. **The second flatten closes again.** A second request for a close the venue already accepted.
 
 Two verdicts are *not* a pass and are printed as such: no order appeared inside the wait window,
-and no resting order existed to cancel. Both say 链路未覆盖 / 撤单未覆盖 rather than reporting green,
-because an absence in one probe is not a fact about the world.
+and no resting order existed to cancel. Both print a ``NOT COVERED`` line naming the path, and the run
+ends ``PATH NOT COVERED``, rather than reporting green, because an absence in one probe is not a fact
+about the world.
 
 Environment: ``BASE_URL``, ``API_TOKEN``, and the ``ALPACA_PAPER_*`` pair for the venue read-back.
 """
@@ -108,11 +109,11 @@ def venue(symbol: str | None = None) -> Any:
         # a statement about the venue that was never observed — it only ever said "nothing matched this
         # spelling". The unfiltered symbols are the observation the venue actually returned.
         dump(
-            "券商侧未过滤",
+            "venue side, unfiltered",
             {
-                "过滤用的符号": symbol,
-                "未过滤条数": len(items),
-                "未过滤符号": [item.get("symbol") for item in items],
+                "symbol used to filter": symbol,
+                "unfiltered row count": len(items),
+                "unfiltered symbols": [item.get("symbol") for item in items],
             },
         )
 
@@ -129,15 +130,16 @@ def venue(symbol: str | None = None) -> Any:
         unfiltered = parsed.get("unfiltered") or {}
         if unfiltered:  # same rule as the position list above: the raw list prints every read
             # Named here because the filter lives in two places: the route list above and the snapshot
-            # below. 撤单's precondition stays unexplainable unless the order side is printed raw too.
-            dump("券商侧未过滤(原始)", unfiltered)
+            # below. The cancel check's precondition stays unexplainable unless the order side is printed raw too.
+            dump("venue side, unfiltered (raw)", unfiltered)
         if proc.returncode != 0:
             log(
-                f"venue open-order read unavailable, 撤单检查将记为未覆盖: {proc.stderr.strip()[:160]}"
+                "venue open-order read unavailable, the cancel check will be recorded as NOT COVERED: "
+                f"{proc.stderr.strip()[:160]}"
             )
     except Exception as exc:  # noqa: BLE001 - a missing SDK must not erase the rest of the run
         open_orders = []
-        log(f"venue open-order read unavailable, 撤单检查将记为未覆盖: {exc}")
+        log(f"venue open-order read unavailable, the cancel check will be recorded as NOT COVERED: {exc}")
 
     return {"positions": positions, "open_orders": open_orders}
 
@@ -158,8 +160,8 @@ def run_orders(run_id: str) -> list[dict[str, Any]]:
     orders = list(payload.get("items", []))
     # The venue answers a rejection with a code and a sentence, and until today that answer never reached the
     # verdict: run 49464748101 (dict shape, code 40310000, "cost basis must be >= minimal amount of order 10")
-    # printed it in the log while the verdict line said only 未覆盖; the bare-string shape is 49468952327's traceback.
-    # log while the verdict line said only 未覆盖. "The venue refused us" and "there was nothing to evaluate" are
+    # printed it in the log while the verdict line said only NOT COVERED; the bare-string shape is 49468952327's traceback.
+    # log while the verdict line said only NOT COVERED. "The venue refused us" and "there was nothing to evaluate" are
     # two different facts; reading them as one costs the whole point of pressing.
     for o in orders:
         if o.get("status") == "rejected":
@@ -189,19 +191,19 @@ def wait_for(description: str, probe, timeout: int) -> Any:
         if value:
             return value
         time.sleep(POLL_SECONDS)
-    log(f"超时 {timeout}s：{description} 没有出现")
+    log(f"TIMEOUT after {timeout}s: {description} never appeared")
     return None
 
 
 def main() -> int:
     log(
-        f"配置: strategy=sma-crossover symbol={SYMBOL} timeframe={TIMEFRAME} qty={QTY} "
-        f"fast={FAST_PERIOD} slow={SLOW_PERIOD} 最长等单 {ORDER_WAIT_SECONDS}s"
+        f"config: strategy=sma-crossover symbol={SYMBOL} timeframe={TIMEFRAME} qty={QTY} "
+        f"fast={FAST_PERIOD} slow={SLOW_PERIOD} longest order wait {ORDER_WAIT_SECONDS}s"
     )
 
-    health = wait_for("/api/v1/healthz 就绪", lambda: api("GET", "/api/v1/healthz")[0] == 200, 120)
+    health = wait_for("/api/v1/healthz ready", lambda: api("GET", "/api/v1/healthz")[0] == 200, 120)
     if not health:
-        raise SystemExit("服务没起来：/api/v1/healthz 从未返回 200")
+        raise SystemExit("the service never came up: /api/v1/healthz never returned 200")
 
     # --- 1. create the run, then let the service's own bar refresh do its job -------------------
     status, run = api(
@@ -220,7 +222,7 @@ def main() -> int:
         },
     )
     if status not in (200, 201):
-        raise SystemExit(f"建运行失败: HTTP {status} {run}")
+        raise SystemExit(f"run creation failed: HTTP {status} {run}")
     run_id = run["id"]
     dump("run", {"id": run_id, "status": run.get("status")})
 
@@ -228,17 +230,17 @@ def main() -> int:
     # run needs, every 60s. If that is not producing fresh bars, the honest output is its own real
     # failure — the run is never started and no outside loop is allowed to stand in for it.
     fresh = wait_for(
-        f"{SYMBOL}/{TIMEFRAME} 出现足够新鲜的行情",
+        f"{SYMBOL}/{TIMEFRAME} bars fresh enough to trade",
         lambda: _fresh_bars(),
         BARS_TO_WAIT,
     )
     if not fresh:
         log(
-            f"真实失败: 应用自带的行情刷新在 {BARS_TO_WAIT}s 内没有产出 {SYMBOL}/{TIMEFRAME} 的新鲜 bar"
+            f"REAL FAILURE: the app's own bar refresh produced no fresh {SYMBOL}/{TIMEFRAME} bar inside {BARS_TO_WAIT}s"
         )
         api("POST", f"/api/v1/runs/{run_id}/stop")
         return 1
-    dump("行情存储（应用自己的刷新产出的）", fresh)
+    dump("bar store (filled by the app's own refresh)", fresh)
 
     # --- 2. start, and wait for this run's own order to appear ---------------------------------
     # Read the venue before anything of ours exists. While the spelling is still wrong this prints nothing
@@ -246,25 +248,25 @@ def main() -> int:
     # becomes visible to the by-symbol read, and "the venue already holds this" would start the press true
     # for a reason unrelated to this run. Leftovers have to be seen, not absorbed -- and not deferred to
     # the owner resetting the account each time.
-    dump("券商侧(本运行开始之前)", venue(SYMBOL))
+    dump("venue side (before this run started)", venue(SYMBOL))
 
     status, started = api("POST", f"/api/v1/runs/{run_id}/start")
     dump("start", {"http": status, "status": (started or {}).get("status")})
 
     ordered = wait_for(
-        "本运行出现订单",
+        "an order from this run",
         lambda: bool(run_orders(run_id)),
         ORDER_WAIT_SECONDS,
     )
     if not ordered:
-        NOT_COVERED.append(f"链路未覆盖：{ORDER_WAIT_SECONDS}s 窗口内未观察到本运行订单，原因尚未确定"
-                          "（合成线的交叉由真行情决定，所以可能是时机，也可能是链路）")
+        NOT_COVERED.append(f"PATH NOT COVERED: no order from this run seen inside the {ORDER_WAIT_SECONDS}s window, cause not settled "
+                          "(the crossover of a seeded series is decided by real tape, so it may be timing or it may be the chain)")
         _finish(run_id)
         return _verdict()
 
     before = {"orders": run_orders(run_id), "venue": venue(SYMBOL)}
-    dump("本运行订单", before["orders"])
-    dump("券商侧(下单后)", before["venue"])
+    dump("this run's orders", before["orders"])
+    dump("venue side (after the order)", before["venue"])
     run_filled = filled_total(run_id)
     venue_before = position_qty(before["venue"])
 
@@ -274,83 +276,83 @@ def main() -> int:
     time.sleep(5)
 
     after = venue(SYMBOL)
-    dump("券商侧(Stop 后)", after)
+    dump("venue side (after Stop)", after)
     venue_after_stop = position_qty(after)
     if run_filled <= 0 or venue_before <= 0:
-        # Said as it is: nothing to judge. This branch used to print 「仓位保留」 whenever the venue side
+        # Said as it is: nothing to judge. This branch used to print "holding preserved" whenever the venue side
         # showed no position -- including when the symbol filter had matched nothing at all, which is the
         # state presses 46552654314 and 46555282845 were actually in. "The holding survived" is a claim
         # about the venue, and it is the very thing D-21 rules on; it may only be made from a holding the
         # read actually saw.
         NOT_COVERED.append(
-            f"Stop 不许清仓未覆盖：本运行成交 {run_filled}，券商侧可见仓位 {venue_before}"
-            " —— 没有可见持仓可判，这不是「仓位保留」"
+            f"Stop must not clear the holding -- this run filled {run_filled}, venue-visible position {venue_before}"
+            " -- there is no visible holding to judge here, and this is not \"holding preserved\""
         )
     elif venue_after_stop <= 0:
         FAILURES.append(
-            f"Stop 平掉了仓位：本运行成交 {run_filled}，券商持仓从 {venue_before} 变成 {venue_after_stop}"
+            f"Stop liquidated the holding -- this run filled {run_filled}, the venue position went from {venue_before} to {venue_after_stop}"
         )
     else:
         log(
-            f"Stop 后本运行成交量 {run_filled} / 券商持仓 {venue_before} → {venue_after_stop}："
-            "仓位保留（两侧都看得见）"
+            f"after Stop this run filled {run_filled} / venue holding {venue_before} -> {venue_after_stop}: "
+            "holding preserved (visible on both sides)"
         )
 
     resting_before = [o for o in before["venue"]["open_orders"] if o.get("symbol") == SYMBOL]
     resting_after = [o for o in after["open_orders"] if o.get("symbol") == SYMBOL]
     if not resting_before:
         NOT_COVERED.append(
-            "撤单未覆盖：Stop 之前该品种本来就没有未成交订单，撤单这一步没有东西可验"
+            "the cancel step -- this symbol had no unfilled order at all before Stop, so cancelling had nothing to verify"
         )
     elif resting_after:
-        dump("Stop 后仍挂着的订单", resting_after)
-        FAILURES.append(f"Stop 之后仍有 {len(resting_after)} 笔未成交订单挂在该品种上")
+        dump("orders still resting after Stop", resting_after)
+        FAILURES.append(f"{len(resting_after)} unfilled order(s) still resting on this symbol after Stop")
     else:
-        log("Stop 之前有挂单，Stop 之后清空：撤单覆盖并通过")
+        log("there were resting orders before Stop and none after: the cancel step covered and passing")
 
     # --- 4. flatten once: the venue must actually be asked, and must act ----------------------
     status, first = api("POST", f"/api/v1/runs/{run_id}/flatten")
-    dump("第一次 flatten", {"http": status, "body": first})
+    dump("first flatten", {"http": status, "body": first})
     requested = (first or {}).get("close_requests") or []
     if not requested:
-        FAILURES.append(f"第一次 flatten 没有向券商请求任何平仓：HTTP {status} {first}")
+        FAILURES.append(f"the first flatten asked the venue for no close at all: HTTP {status} {first}")
         # The wait below is skipped, and skipping it silently would hand the run coverage it never
         # looked at: no close was asked for, so there is no change that could be waited for.
         NOT_COVERED.append(
-            "平仓后持仓变化未覆盖：第一次 flatten 没有请求任何平仓，就没有可等的变化"
+            "the position change after a close -- the first flatten requested no close, so there was no change left to wait for"
         )
     else:
         moved = wait_for(
-            "券商持仓因为这笔平仓请求发生变化",
+            "the venue position changed because of this close request",
             lambda: position_qty(venue(SYMBOL)) != venue_after_stop,
             120,
         )
-        dump("券商侧(第一次平仓后)", venue(SYMBOL))
+        dump("venue side (after the first close)", venue(SYMBOL))
         if not moved:
-            FAILURES.append("第一次 flatten 之后 120s 内券商持仓没有变化")
+            FAILURES.append("the venue position did not change within 120s after the first flatten")
         else:
-            log("券商持仓因这次平仓请求发生变化：覆盖并通过")
+            log("the venue position changed because of this close request: covered and passing")
 
     # --- 5. flatten again: nothing new may be asked for ------------------------------------------
     status, second = api("POST", f"/api/v1/runs/{run_id}/flatten")
-    dump("第二次 flatten", {"http": status, "body": second})
+    dump("second flatten", {"http": status, "body": second})
     again = (second or {}).get("close_requests") or []
     if again:
-        FAILURES.append(f"第二次 flatten 又请求了一次平仓：{again}")
+        FAILURES.append(f"the second flatten asked for a close again: {again}")
     elif not requested:
         # Nothing to compare against: if the first press asked for no close, the second cannot ask again.
         # Recording that as a pass would be the false green this job exists to catch.
         NOT_COVERED.append(
-            "重复平仓未覆盖：第一次 flatten 没有请求任何平仓，第二次「没有再请求」是同一前提的必然结果，不构成通过"
+            "the repeat close -- the first flatten asked for no close, so the second one asking for nothing follows from the same premise and is not a pass"
         )
     else:
-        log("第二次 flatten 没有再请求任何平仓：覆盖并通过")
+        log("the second flatten asked for no further close: covered and passing")
     if not (second or {}).get("refused"):
         NOT_COVERED.append(
-            "第二次 flatten 没有给出任何说明（refused 为空）：一个看起来成功的空响应不该到业主手机上"
+            "the second flatten gave no explanation (refused is empty) -- an empty response that looks successful has no business reaching the owner's phone"
         )
-    dump("券商侧(第二次平仓后)", venue(SYMBOL))
-    dump("本运行最终订单", run_orders(run_id))
+    dump("venue side (after the second close)", venue(SYMBOL))
+    dump("this run's final orders", run_orders(run_id))
 
     _finish(run_id)
     return _verdict()
@@ -389,24 +391,24 @@ def _fresh_bars() -> dict[str, Any] | None:
             timeout=30,
         )
     except Exception as exc:  # noqa: BLE001 - a missing client must be reported, not disguised as "no bars"
-        log(f"行情存储读取不可用（这不是没行情）：{exc}")
+        log(f"bar store read unavailable (this is not \"no bars\"): {exc}")
         return None
     if proc.returncode != 0:
-        log(f"行情存储读取失败（这不是没行情）：{proc.stderr.strip()[:160]}")
+        log(f"bar store read failed (this is not \"no bars\"): {proc.stderr.strip()[:160]}")
         return None
 
     try:
         count_raw, age_raw = proc.stdout.strip().split("|")
         count, age = int(count_raw), float(age_raw)
     except ValueError:
-        log(f"行情存储返回读不懂（这不是没行情）：{proc.stdout.strip()[:160]!r}")
+        log(f"bar store returned something unreadable (this is not \"no bars\"): {proc.stdout.strip()[:160]!r}")
         return None
 
     if count == 0:
         # An empty store has no age to report; printing -1s would read like a bar from the future.
-        log(f"行情存储：{SYMBOL}/{TIMEFRAME} 一根都没有")
+        log(f"bar store: not one bar for {SYMBOL}/{TIMEFRAME}")
         return None
-    log(f"行情存储：{count} 根，最新一根距今 {age:.0f}s")
+    log(f"bar store: {count} bars, the newest one {age:.0f}s old")
     if count < 2 or age > FRESH_SECONDS:
         return None
     return {"store_rows": count, "newest_age_seconds": round(age)}
@@ -415,7 +417,7 @@ def _fresh_bars() -> dict[str, Any] | None:
 def _finish(run_id: str) -> None:
     """Stop this run and nothing else — never the account-wide cleanup (D-13)."""
     status, _payload = api("POST", f"/api/v1/runs/{run_id}/stop")
-    log(f"收尾：本运行 stop → HTTP {status}（未调用任何全账户清理）")
+    log(f"wrap-up: this run's stop -> HTTP {status} (no account-wide cleanup was called)")
 
 
 def _verdict() -> int:
@@ -424,22 +426,22 @@ def _verdict() -> int:
     # so a press with one red line and three unevaluable checks read as "one problem" — the reader had no
     # way to learn which checks never had a precondition to stand on. The exit code still follows failures.
     for line in VENUE_REJECTS:
-        log(f"券商拒单：{line}")
+        log(f"venue rejection: {line}")
     for line in FAILURES:
-        log(f"失败：{line}")
+        log(f"REAL FAILURE: {line}")
     for line in NOT_COVERED:
-        log(f"未覆盖：{line}")
+        log(f"NOT COVERED: {line}")
     if FAILURES:
-        log(f"结论：真实失败 {len(FAILURES)} 条，另有 {len(NOT_COVERED)} 条未覆盖")
+        log(f"VERDICT: {len(FAILURES)} REAL FAILURE, plus {len(NOT_COVERED)} NOT COVERED")
         return 1
     if NOT_COVERED:
-        log("结论：链路未覆盖 —— 这不是通过")
+        log("VERDICT: PATH NOT COVERED -- this is not a pass")
         # Non-zero, and a different code from a real failure. This job's only product is a verdict, and
-        # 链路未覆盖 is not a verdict about the system: exiting 0 would report a conclusion the press
+        # PATH NOT COVERED is not a verdict about the system: exiting 0 would report a conclusion the press
         # never reached, and put a green badge beside a line that says it is not a pass. A daily press
         # that cannot reach the venue must look like what it is.
         return 2
-    log("结论：四条判据全部覆盖且通过")
+    log("VERDICT: all four checks covered and passing")
     return 0
 
 
