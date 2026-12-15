@@ -234,7 +234,9 @@ jobs:
         # the job log, never uploaded: artifacts persist and are unmasked, which is the rule here.
         run: |
           echo "服务日志总行数：$(wc -l < /tmp/weaver.log || echo "读取不可用：wc（服务可能没起来，日志文件不存在）")"
-          echo "liveness 相关行数：$(grep -cE 'liveness' /tmp/weaver.log || echo "读取不可用：grep（0 命中也会让 grep 退 1，不能让它把 job 弄红）")"
+          # 0 命中是一次有效读数，不能标成"读取不可用"（Astra 驳回我上一版的写法）：先问文件在不在，
+          # 真读不到才喊；在就读，grep 自己退 1 也不影响，|| true 让那个 0 原样留下。
+          if [ -r /tmp/weaver.log ]; then echo "liveness 相关行数：$(grep -cE 'liveness' /tmp/weaver.log || true)"; else echo "liveness 相关行数：读取不可用（/tmp/weaver.log 不存在或不可读）"; fi
           # 这里而不是 _verdict 里：上一次按压根本没走到判据（驱动被自己的异常打断），判据里的报告就跟着一起没了。
           # psql 的连接参数用本 job 已有的 PG* 环境变量，跟灌线脚本走同一条路径。只报数，不写推断（Astra）。
           echo "行情库（根数 / 最新时间；根数不证明数据来源）：$(psql -Atc "select count(*), max(timestamp) from bars where symbol='${PAPER_RUN_SYMBOL}' and timeframe='1m'" 2>&1 || echo "读取不可用：psql（仪表坏了不该变成按压失败，但必须留下字）")"
