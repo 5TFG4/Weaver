@@ -1,0 +1,169 @@
+name: Paper Soak
+
+# A forward paper session on the real venue, with a deliberate restart and a network cut inside it.
+# This is what S4 items 1 and 2 need, and the owner chose the shape on 2026-12-15 (America/Detroit):
+# **we** run it, on the disposable account, because that is the only pair automation is allowed to
+# hold (CRED-1 keeps the soak account out of automation; CRED-2 forbids falling back to it).
+#
+# **It is a six-hour forward session, not a calendar day.** GitHub's ceiling on one job is 360
+# minutes, and the numbers below leave slack under it rather than pretending the ceiling is not
+# there. Going past six hours means chaining dispatches, which is new machinery nobody has approved;
+# the driver prints what it actually covered, and the verdict line says "forward session", never
+# "the day".
+#
+# Why it is its own workflow file rather than another job in ``alpaca-integration.yml``: the ceiling,
+# the inputs and the artifact rule are all different there, and the owner asked for the two presses
+# to be reviewable separately. Everything else -- the manual gate, the credential guard, the refusal
+# to print secrets -- is copied from that file on purpose, not reinvented.
+
+on:
+  workflow_dispatch:
+    inputs:
+      soak_minutes:
+        # 240 is what fits: boot + migrate + the first bar + the soak + the restart drill + the cut +
+        # reconciliation + flatten, with ~90 minutes of slack under the 360-minute ceiling. Raise it
+        # and the job gets killed mid-window, which reports a truncation instead of a verdict.
+        description: "Minutes of forward soaking before the restart drill"
+        type: string
+        default: "240"
+      cut_seconds:
+        # How long the venue hostnames stay blackholed. Long enough to cross at least one 60s liveness
+        # pass, short enough that the whole job still finishes with slack. 0 skips the drill, and the
+        # driver then reports that half as not covered rather than pretending it passed.
+        description: "Seconds the venue stays unreachable (0 to skip the drill)"
+        type: string
+        default: "180"
+      symbol:
+        description: "Which instrument to soak"
+        type: choice
+        default: BTC/USD
+        options:
+          - BTC/USD
+          - ETH/USD
+
+jobs:
+  paper-soak:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: weaver
+          POSTGRES_PASSWORD: weaver
+          POSTGRES_DB: weaver_soak
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    env:
+      DB_URL: postgresql+asyncpg://weaver:weaver@localhost:5432/weaver_soak
+      BASE_URL: http://127.0.0.1:8000
+      API_TOKEN: soak-${{ github.run_id }}-${{ github.run_attempt }}
+      # CRED-2, enforced where it is read: the disposable pair goes in under the names the product
+      # reads, and the soak pair is never injected anywhere. A press that could reach the account the
+      # owner reads his results from is not a press, it is an incident.
+      ALPACA_PAPER_API_KEY: ${{ secrets.ALPACA_TEST_API_KEY }}
+      ALPACA_PAPER_API_SECRET: ${{ secrets.ALPACA_TEST_API_SECRET }}
+      ALPACA_PAPER_BASE_URL: https://paper-api.alpaca.markets
+      # psql reads the bar store and writes the evidence export -- the same path the other presses take.
+      PGHOST: 127.0.0.1
+      PGPORT: "5432"
+      PGUSER: weaver
+      PGPASSWORD: weaver
+      PGDATABASE: weaver_soak
+      SOAK_SYMBOL: ${{ inputs.symbol }}
+      # Strings by intent: the driver parses them and dies loudly on garbage, which is a better failure
+      # than a YAML interpolation reaching a shell. Nothing from an input is pasted into a run line.
+      SOAK_MINUTES: ${{ inputs.soak_minutes }}
+      SOAK_CUT_SECONDS: ${{ inputs.cut_seconds }}
+      SOAK_QTY: "0.001"
+      SOAK_PID_FILE: /tmp/weaver.pid
+      SOAK_EVIDENCE_CSV: soak-out/summary.json
+
+    steps:
+      # Hard failure, never a skip (CRED-2, signed 2026-12-01): an empty TEST pair must not end up
+      # running against whatever paper pair happens to be present.
+      - name: Refuse to run without the disposable test account
+        env:
+          ALPACA_TEST_API_KEY: ${{ secrets.ALPACA_TEST_API_KEY }}
+          ALPACA_TEST_API_SECRET: ${{ secrets.ALPACA_TEST_API_SECRET }}
+        run: |
+          if [ -z "$ALPACA_TEST_API_KEY" ] || [ -z "$ALPACA_TEST_API_SECRET" ]; then
+            echo "REAL FAILURE: ALPACA_TEST_API_KEY / ALPACA_TEST_API_SECRET are empty."
+            echo "Refusing this run -- never falling back to ALPACA_PAPER_*: that key connects to the account the owner reads results from."
+            exit 1
+          fi
+
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+
+      - name: Cache pip dependencies
+        uses: actions/cache@v5
+        with:
+          path: ~/.cache/pip
+          key: pip-${{ hashFiles('docker/backend/requirements.lock.txt') }}
+          restore-keys: pip-
+
+      - name: Install dependencies
+        run: pip install -r docker/backend/requirements.lock.txt
+
+      - name: Migrate
+        run: alembic upgrade head
+
+      - name: Start the service
+        # The pid file is not decoration: the driver's restart drill needs to signal *this* process,
+        # and a drill that could not find the service reports itself as not covered instead of passing.
+        run: |
+          SECURITY_API_TOKEN="$API_TOKEN" ENVIRONMENT=development \
+            nohup uvicorn weaver:app --host 127.0.0.1 --port 8000 > /tmp/weaver.log 2>&1 &
+          echo $! > /tmp/weaver.pid
+          for _ in $(seq 1 60); do
+            if curl -sf http://127.0.0.1:8000/api/v1/healthz > /dev/null; then echo "service up (pid $(cat /tmp/weaver.pid))"; exit 0; fi
+            sleep 2
+          done
+          echo "the service never became healthy"; tail -40 /tmp/weaver.log; exit 1
+
+      - name: Soak, restart, cut, reconcile, flatten
+        run: python scripts/ci/paper_soak.py
+
+      # The one place in this repository where an artifact is uploaded, and the reason is narrow: the
+      # job's postgres container dies with the job, so without an export there is no "day" left to
+      # check afterwards and item 2's precondition (that day's bars and config must still exist) cannot
+      # be met at all. What is uploaded is the driver's column whitelists -- symbols, sides, quantities,
+      # prices, statuses, timestamps, and the run's config -- never a log, never an environment, never
+      # an account number. This is the owner's option R2 from 2026-12-15, kept available rather than
+      # argued against; the other jobs still upload nothing.
+      - name: Upload the day's records
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: paper-soak-${{ github.run_id }}-${{ github.run_attempt }}
+          path: soak-out/
+          if-no-files-found: warn
+          retention-days: 90
+
+      - name: Service log, always
+        if: always()
+        # Printed to the job log, not uploaded: the log is where a token could appear if the product
+        # ever printed one, and the whole point of the artifact rule is that artifacts persist
+        # unmasked. Numbers first, then the lines that matter for a soak.
+        run: |
+          for f in /tmp/weaver.log /tmp/weaver.restart.log; do
+            if [ -r "$f" ]; then
+              echo "$f: $(wc -l < "$f") lines, liveness hits: $(grep -cE 'liveness' "$f" || true), errors: $(grep -icE 'error|traceback' "$f" || true)"
+              grep -iE "liveness|error|traceback|order|position" "$f" | tail -40 || true
+            else
+              echo "$f: read unavailable (missing or unreadable)"
+            fi
+          done
+          echo "--- tail 40 of the original log ---"
+          tail -40 /tmp/weaver.log || true
