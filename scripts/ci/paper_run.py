@@ -157,13 +157,23 @@ def run_orders(run_id: str) -> list[dict[str, Any]]:
         raise SystemExit(f"order read failed: HTTP {status} {payload}")
     orders = list(payload.get("items", []))
     # The venue answers a rejection with a code and a sentence, and until today that answer never reached the
-    # verdict: run 49464748101 carried code 40310000 ("cost basis must be >= minimal amount of order 10") in the
+    # verdict: run 49464748101 (dict shape, code 40310000, "cost basis must be >= minimal amount of order 10")
+    # printed it in the log while the verdict line said only 未覆盖; the bare-string shape is 49468952327's traceback.
     # log while the verdict line said only 未覆盖. "The venue refused us" and "there was nothing to evaluate" are
     # two different facts; reading them as one costs the whole point of pressing.
     for o in orders:
         if o.get("status") == "rejected":
-            reason = o.get("reject_reason") or {}
-            VENUE_REJECTS.append(f"{o.get('id')} code={reason.get('code')} message={reason.get('message')!r}")
+            reason = o.get("reject_reason")
+            # Measured, twice: reject_reason is not always an object. A press died at +41:51 on
+            # AttributeError: 'str' object has no attribute 'get' (run 49468952327 traceback) because
+            # these two lines assumed a dict -- the rig's own crash, reproduced locally before it was fixed.
+            # Read both shapes; do not start classifying which codes are fatal, that is the venue's business.
+            if isinstance(reason, str):
+                code, detail = None, reason
+            else:
+                reason = reason or {}
+                code, detail = reason.get("code"), reason.get("message")
+            VENUE_REJECTS.append(f"{o.get('id')} code={code} message={detail!r}")
     return orders
 
 
@@ -247,7 +257,8 @@ def main() -> int:
         ORDER_WAIT_SECONDS,
     )
     if not ordered:
-        NOT_COVERED.append(f"链路未覆盖：{ORDER_WAIT_SECONDS}s 内本运行没有下单（SMA 未出现交叉）")
+        NOT_COVERED.append(f"链路未覆盖：{ORDER_WAIT_SECONDS}s 窗口内未观察到本运行订单，原因尚未确定"
+                          "（合成线的交叉由真行情决定，所以可能是时机，也可能是链路）")
         _finish(run_id)
         return _verdict()
 
