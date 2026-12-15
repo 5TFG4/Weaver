@@ -74,7 +74,10 @@ class MockOrderService:
             stop_price=None,
             time_in_force="day",
             filled_qty=Decimal("0.5"),
-            filled_avg_price=Decimal("42150.00"),
+            # No invented fill price. This was the only place in the tree where "a fill has a price" came out as a
+            # made-up number (42150.00), which is exactly the money-shaped answer we are not allowed to fabricate --
+            # the real path is proven to carry one (press 49485654035: filled_avg_price=1369.50000000 from the venue).
+            filled_avg_price=None,
             status=OrderStatus.FILLED,
             created_at=now,
             submitted_at=now,
