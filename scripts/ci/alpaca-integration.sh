@@ -29,7 +29,7 @@ SECRET="${ALPACA_PAPER_API_SECRET:-}"
 if [[ -z "$KEY" || -z "$SECRET" \
       || "$KEY" == "your_paper_api_key" || "$SECRET" == "your_paper_api_secret" ]]; then
     echo "NOT EXECUTED: paper credentials not configured"
-    echo "  ALPACA_PAPER_API_KEY / ALPACA_PAPER_API_SECRET are absent or placeholders."
+    echo "  ALPACA_PAPER_API_KEY / ALPACA_PAPER_API_SECRET are (in CI these are fed from ALPACA_TEST_API_*) absent or placeholders."
     echo "  tests/integration/veda/ would collect 6 skips, run 0 tests, and report success."
     echo "  Set both (GitHub: repository secrets of the same names), then re-run this lane."
     exit 1
