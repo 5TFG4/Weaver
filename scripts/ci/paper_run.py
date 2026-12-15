@@ -247,7 +247,7 @@ def main() -> int:
         ORDER_WAIT_SECONDS,
     )
     if not ordered:
-        NOT_COVERED.append(f"链路未覆盖：{ORDER_WAIT_SECONDS}s 内本运行没有下单（SMA 未出现交叉）")
+        NOT_COVERED.append(f"链路未覆盖：{ORDER_WAIT_SECONDS}s 内本运行没有下单（SMA 未出现交叉；合成线的交叉由真行情决定 → 可能是时机，也可能是链路）")
         _finish(run_id)
         return _verdict()
 
@@ -412,6 +412,12 @@ def _verdict() -> int:
     # Both lists always print. A real failure used to return before the not-covered list was ever shown,
     # so a press with one red line and three unevaluable checks read as "one problem" — the reader had no
     # way to learn which checks never had a precondition to stand on. The exit code still follows failures.
+    # The number that decides a question the reviewer refused to guess at: if the store holds more than the 50
+    # bars the seed wrote, real bars are landing and the flip is a timing question; if it holds exactly 50, they
+    # are not, and the next thing to read is the run record's own symbol list. Unconditional -- and _fresh_bars
+    # logs "一根都没有" rather than nothing, so an empty store cannot hide behind silence.
+    log("收尾时行情存储（>50 表示运行期间真 bar 在落库）：")
+    _fresh_bars()
     for line in VENUE_REJECTS:
         log(f"券商拒单：{line}")
     for line in FAILURES:

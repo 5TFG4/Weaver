@@ -233,6 +233,8 @@ jobs:
         # "no order appeared" could not be told apart from "the strategy was never fed". Printed to
         # the job log, never uploaded: artifacts persist and are unmasked, which is the rule here.
         run: |
+          echo "服务日志总行数：$(wc -l < /tmp/weaver.log)"
+          echo "liveness 相关行数：$(grep -cE 'liveness' /tmp/weaver.log)"
           grep -E "liveness|Traceback|ERROR|bars" /tmp/weaver.log | tail -80 || true
           echo "--- tail 40 ---"
           tail -40 /tmp/weaver.log || true

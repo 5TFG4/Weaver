@@ -463,9 +463,9 @@ owner's act.
 - **S4 — it can be believed.** One unattended paper day with orders and fills readable from rows that
   already exist, plus a replay; the same strategy making the same **decisions** in backtest and on paper.
   Acceptance includes the flatten rehearsed on paper.
+   **One claim about the press is withdrawn (Reviewer, 2026-12-15 UTC).** Synthetic bars remove the *window* wait, not the *flip* wait -- the flip is decided by real market data, and the strategy fires only when the boolean flips between evaluations (src/marvin/strategies/sma_strategy.py:115). Measured twice on the same config and shape: one order at +36 min (then refused by the venue for minimum notional, F-42), once zero orders inside the 2700s budget. "分钟级快门" is therefore no longer a claim this plan makes; the press proves an order can reach a venue in a non-BTC symbol, and nothing more.
 - **S5 — funded deployment.** Runs where the agent cannot reach: funded key only there, auth on, mocks
-  deleted, open orders accounted for after a crash. The capability half is work; the machine and the key
-  are the owner's act.
+  deleted, open orders accounted for after a crash. The capability half is work; the machine and the key are the owner's act.
 - **S6 — funded.** The owner's act, awake. D-10 unchanged; this plan does not schedule it.
 
 **Stocks are not a phase.** Taking them up means the crypto-only symbol refusal, a stock ingest path and
