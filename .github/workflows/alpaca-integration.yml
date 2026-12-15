@@ -9,6 +9,19 @@ on:
         description: "Write synthetic 1m bars first (orders and fills stay real); makes a crossover reachable in minutes"
         type: boolean
         default: false
+      press:
+        # One dispatch, one press. Both manual presses read and write the SAME disposable account, and a
+        # strategy press plus a resting-order press in flight together makes "whose order is this"
+        # unanswerable -- which is the exact question the resting-order press exists to settle. D-13 drew
+        # the same line for the lane's account-wide cleanup ("must not run while paper-run is observing").
+        # There is no ``both`` option on purpose: needing both at once is the bug, not a convenience.
+        # Default stays ``paper_run`` so dispatching the way everyone already dispatches changes nothing.
+        description: "Which manual press to run (they share one account and must not overlap)"
+        type: choice
+        default: paper_run
+        options:
+          - paper_run
+          - resting_order
   # No `schedule:` block, and it was removed rather than never written: #34 merged one by accident
   # (a `git commit --amend` changed only the message and left the stripping unstaged). GitHub evaluates
   # a workflow's schedule: only on the repository's default branch, so this one could not fire on `dev`
@@ -107,7 +120,7 @@ jobs:
   # spends no orders by accident, and it only ever *reads* the venue: the account-wide cleanup that
   # the lane above's teardown performs is precisely what must not run while this one is observing.
   paper-run:
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch' && inputs.press == 'paper_run'
     runs-on: ubuntu-latest
     # Longer than the adapter lane's five minutes on purpose: this waits on real one-minute bars,
     # produced by the service's own refresh (app.py:375-386) rather than by anything we add here.
@@ -288,7 +301,7 @@ jobs:
   # starts -- an order placed while a strategy is trading would make the account's open orders
   # ambiguous, and the whole check is "nothing of ours is left working on the venue side".
   resting-order:
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch' && inputs.press == 'resting_order'
     runs-on: ubuntu-latest
     # Boot + migrate + one fresh bar + place/rest/cancel round-trips. Deliberately not the press's
     # 75 minutes: nothing here waits for a crossover. A job killed mid-press reports a truncation

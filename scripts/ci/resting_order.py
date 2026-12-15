@@ -90,8 +90,13 @@ def api(method: str, path: str, body: dict[str, Any] | None = None) -> tuple[int
             return exc.code, raw.decode(errors="replace")
 
 
-def venue_open_orders() -> list[dict[str, Any]]:
-    """The venue's own list of working orders, through the read-only snapshot helper."""
+def venue_open_orders() -> list[dict[str, Any]] | None:
+    """The venue's own list of working orders, or ``None`` when the read itself failed.
+
+    ``None`` and ``[]`` are different answers and the difference is the whole point: an empty list is an
+    observation ("the venue has nothing working"), while a failed read is the absence of an observation.
+    Conflating them turns "we could not see" into "it is gone", and after a cancel that reads as a pass.
+    """
     try:
         out = subprocess.run(
             [sys.executable, "scripts/ci/venue_snapshot.py", SYMBOL],
@@ -102,18 +107,22 @@ def venue_open_orders() -> list[dict[str, Any]]:
         )
     except Exception as exc:  # noqa: BLE001 - a broken gauge must not become a press failure
         log(f"venue open orders: read unavailable ({exc})")
-        return []
+        return None
     if out.returncode != 0:
         log(
             f"venue open orders: read unavailable (exit {out.returncode}): {out.stderr.strip()[:200]}"
         )
-        return []
+        return None
     try:
         payload = json.loads(out.stdout)
     except json.JSONDecodeError:
         log(f"venue open orders: read unavailable (unparsable output: {out.stdout[:120]!r})")
-        return []
-    return payload.get("open_orders") or []
+        return None
+    if "open_orders" not in payload:
+        # A payload without the key is a shape change in the helper, not an empty account.
+        log(f"venue open orders: read unavailable (no open_orders key in {sorted(payload)})")
+        return None
+    return payload["open_orders"] or []
 
 
 def newest_close() -> float | None:
@@ -255,17 +264,22 @@ def main() -> int:
         api("POST", f"/api/v1/runs/{run_id}/stop")
         return _verdict()
 
-    seen_by_venue = wait_for(
-        "the venue listing our order among its open orders",
-        lambda: _venue_has(client_order_id, venue_id),
+    resting_state = wait_for(
+        "the venue to answer about our order (present or absent, not silence)",
+        lambda: venue_state(client_order_id, venue_id) != "unread",
         60,
     )
-    if not seen_by_venue:
-        # The venue never acknowledged it as working: cancelling is not testable, and it is not a failure
-        # of the cancel either -- the order may already be gone for a reason this press did not cause.
+    if resting_state != "present":
+        # Two different reasons, one honest bucket: the venue either said the order is not working, or it
+        # never answered. Neither is a failure of the cancel -- there is simply nothing resting to cancel.
+        reason = (
+            "the read never succeeded"
+            if resting_state == "unread"
+            else "the venue listed no such open order"
+        )
         NOT_COVERED.append(
-            f"the venue did not list our order as open within 60s (client_order_id {client_order_id},"
-            f" exchange_order_id {venue_id}) -- nothing resting to cancel"
+            f"the venue did not confirm our order as open within 60s ({reason}; client_order_id"
+            f" {client_order_id}, exchange_order_id {venue_id}) -- nothing resting to cancel"
         )
         api("POST", f"/api/v1/runs/{run_id}/stop")
         return _verdict()
@@ -277,15 +291,22 @@ def main() -> int:
     if status != 204:
         FAILURES.append(f"the cancel did not succeed: HTTP {status} {str(body)[:300]}")
 
-    gone = wait_for(
-        "the venue to stop listing our order",
-        lambda: not _venue_has(client_order_id, venue_id),
+    # ``absent`` is the only answer that lets the press claim a cancel. An unread venue holds the verdict
+    # open, in those words -- neither a pass nor a failure of the cancel.
+    final_state = wait_for(
+        "the venue to answer absent (or present) after the cancel",
+        lambda: venue_state(client_order_id, venue_id) != "unread",
         CANCEL_WAIT_SECONDS,
     )
-    if not gone:
+    if final_state == "present":
         FAILURES.append(
             f"the venue still lists our order as open {CANCEL_WAIT_SECONDS}s after the cancel"
             f" (client_order_id {client_order_id}) -- this is the failure the press exists to find"
+        )
+    elif final_state != "absent":
+        NOT_COVERED.append(
+            f"the venue-side half of the cancel -- the venue could not be read within {CANCEL_WAIT_SECONDS}s"
+            " of the cancel, so its removal was never observed (an unread venue is not an empty one)"
         )
 
     after = find_order(client_order_id)
@@ -315,11 +336,13 @@ def main() -> int:
         FAILURES.append(
             f"{len(duplicates)} rows carry client_order_id {client_order_id}; one order must not double-book"
         )
-    still_working = [o for o in venue_open_orders() if _matches(client_order_id, venue_id, o)]
-    if still_working:
-        FAILURES.append(
-            "at least one of our orders is still working on the venue side at the end of the press"
+    final_orders = venue_open_orders()
+    if final_orders is None:
+        NOT_COVERED.append(
+            "the end-of-press sweep of the venue's open orders -- the read was unavailable"
         )
+    elif any(_matches(client_order_id, venue_id, o) for o in final_orders):
+        FAILURES.append("our order is still working on the venue side at the end of the press")
 
     # Nothing should have filled; flatten only if something did, so a stray holding is not left behind.
     if float((after or {}).get("filled_qty") or 0) > 0:
@@ -341,8 +364,16 @@ def _matches(client_order_id: str, venue_id: str, order: dict[str, Any]) -> bool
     return order.get("id") == venue_id or order.get("client_order_id") == client_order_id
 
 
-def _venue_has(client_order_id: str, venue_id: str) -> bool:
-    return any(_matches(client_order_id, venue_id, o) for o in venue_open_orders())
+def venue_state(client_order_id: str, venue_id: str) -> str:
+    """``present`` / ``absent`` / ``unread`` -- three answers, because a failed read is not an absence.
+
+    The cancel's verdict may be built from ``absent`` only. ``unread`` is reported as not covered
+    wherever it appears, and it is never silently true.
+    """
+    orders = venue_open_orders()
+    if orders is None:
+        return "unread"
+    return "present" if any(_matches(client_order_id, venue_id, o) for o in orders) else "absent"
 
 
 def _verdict() -> int:
