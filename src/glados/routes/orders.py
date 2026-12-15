@@ -181,8 +181,6 @@ async def list_orders(
     )
 
 
-
-
 @router.get("/{order_id}", response_model=OrderResponse)
 async def get_order(
     order_id: str,
@@ -200,8 +198,6 @@ async def get_order(
             detail=f"Order not found: {order_id}",
         )
     return _state_to_response(state)
-
-
 
 
 @router.post("/{order_id}/sync", response_model=OrderResponse)

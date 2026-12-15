@@ -46,7 +46,11 @@ def _trading_service_configured(client: TestClient):
 
     async def _list(run_id=None, status=None):
         """Honour the two filters the endpoint exposes, so a filter test filters something real."""
-        out = [s for s in book if (run_id is None or s.run_id == run_id) and (status is None or s.status == status)]
+        out = [
+            s
+            for s in book
+            if (run_id is None or s.run_id == run_id) and (status is None or s.status == status)
+        ]
         return out
 
     async def _get(order_id: str):
@@ -237,7 +241,6 @@ class TestGetOrderVedaPath:
         assert response.status_code == 404
 
         client.app.state.veda_service = None  # type: ignore[union-attr]
-
 
 
 class TestOrdersPagination:

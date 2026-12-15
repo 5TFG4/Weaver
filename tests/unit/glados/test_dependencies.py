@@ -59,6 +59,7 @@ class TestGetRunManager:
 # (deleted) TestGetOrderService -- get_order_service is gone: the mock order book is no longer mounted
 # on the app, so there is no dependency to resolve (F-43).
 
+
 class TestGetBarRepository:
     """Tests for the get_bar_repository dependency (P2-0: market data's only source)."""
 
