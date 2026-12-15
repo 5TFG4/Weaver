@@ -43,7 +43,7 @@ from typing import Any
 
 SYMBOL = os.environ.get("RESTING_SYMBOL", "BTC/USD")
 # Notional has to clear the venue's own floor (it writes $10 into its rejection text, code
-# 40310000 -- see the paper-run job's comment). The limit price is half the newest close, so the
+# 40310000 -- see the paper-run job's comment). The limit price is half the venue ask, so the
 # quantity is sized against that halved price, not against the market price.
 # Alpaca accepts only ``gtc`` and ``ioc`` for crypto -- https://docs.alpaca.markets/us/reference/postorder
 # states "Crypto trading: gtc, ioc" under the TIF breakdown -- and a ``day`` crypto order is a rejection, not a
