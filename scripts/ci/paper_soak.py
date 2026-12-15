@@ -32,8 +32,9 @@ What it does, in order:
    flatten stays the owner's own command.
 7. **Writes the day out** (``SOAK_EVIDENCE_CSV``): a whitelisted column list only -- symbols, sides,
    quantities, prices, statuses, timestamps. No header dumps, no env, no account number, no key. The
-   job's postgres container dies with the job, which is exactly why the export exists (the owner's
-   option R2, kept available since 2026-12-15).
+   job's postgres container dies with the job, which is exactly why the export exists: if automation
+   produces the evidence (``RELIABILITY_PLAN.md`` D-25), it has to carry the day out with it or there
+   is nothing left to check.
 
 Verdicts follow the file's convention: ``VERDICT: PASS`` / ``NOT COVERED`` (exit 2, the half that could
 not be judged is named) / ``FAIL`` (exit 1). A soak that never reached a trading state reports itself
@@ -504,7 +505,7 @@ def reconcile() -> None:
 
 def flatten(run_id: str) -> None:
     """Close the holding, on the disposable account, and say who asked. CRED-1 permits this here and
-    forbids it against soak-paper, where the closing flatten stays the owner's own command."""
+    forbids it against soak-paper, where the closing flatten stays the owner's own command (D-25)."""
     status, body = api("POST", f"/api/v1/runs/{run_id}/flatten")
     dump("flatten issued by this press (disposable account)", {"http": status, "body": body})
     if status not in (200, 201, 202):

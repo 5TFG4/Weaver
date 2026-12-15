@@ -14,8 +14,8 @@ name: Paper Soak
 # "the day".
 #
 # Why it is its own workflow file rather than another job in ``alpaca-integration.yml``: the ceiling,
-# the inputs and the artifact rule are all different there, and the owner asked for the two presses
-# to be reviewable separately. Everything else -- the manual gate, the credential guard, the refusal
+# the inputs and the artifact rule are all different there, and two presses that spend from one
+# account review better apart. Everything else -- the manual gate, the credential guard, the refusal
 # to print secrets -- is copied from that file on purpose, not reinvented.
 
 on:
@@ -68,8 +68,9 @@ jobs:
       BASE_URL: http://127.0.0.1:8000
       API_TOKEN: soak-${{ github.run_id }}-${{ github.run_attempt }}
       # CRED-2, enforced where it is read: the disposable pair goes in under the names the product
-      # reads, and the soak pair is never injected anywhere. A press that could reach the account the
-      # owner reads his results from is not a press, it is an incident.
+      # reads, and the soak pair is never injected anywhere. A press that could reach an account
+      # automation is forbidden to touch (CREDENTIALS_AND_ACCOUNTS.md sections 1-2, and D-25 for why
+      # this job is the automation) is not a press, it is an incident.
       ALPACA_PAPER_API_KEY: ${{ secrets.ALPACA_TEST_API_KEY }}
       ALPACA_PAPER_API_SECRET: ${{ secrets.ALPACA_TEST_API_SECRET }}
       ALPACA_PAPER_BASE_URL: https://paper-api.alpaca.markets
@@ -156,10 +157,12 @@ jobs:
       # be met at all. **The repository is public, so every artifact uploaded to it is public too** --
       # that fact, not fastidiousness, is why the export is a column whitelist: a widened list here is
       # not a tidiness problem, it is a publication. Anyone editing EVIDENCE_QUERIES in
-      # ``scripts/ci/paper_soak.py`` should read that as the constraint it is. What is uploaded is the driver's column whitelists -- symbols, sides, quantities,
-      # prices, statuses, timestamps, and the run's config -- never a log, never an environment, never
-      # an account number. This is the owner's option R2 from 2026-12-15, kept available rather than
-      # argued against; the other jobs still upload nothing.
+      # ``scripts/ci/paper_soak.py`` should read that as the constraint it is. What is uploaded is the
+      # driver's column whitelists -- symbols, sides, quantities, prices, statuses, timestamps, and the
+      # run's config -- never a log, never an environment, never an account number. The reason is a
+      # consequence of this job's own shape, not a preference anyone stated: the job's postgres container
+      # dies with the job, so an export is the only way item 2's precondition -- that day's bars and
+      # config still existing afterwards -- could be met at all. The other jobs still upload nothing.
       - name: Upload the day's records
         if: always()
         uses: actions/upload-artifact@v4
