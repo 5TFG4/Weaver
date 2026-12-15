@@ -1,7 +1,8 @@
 """Concurrency is a requirement, stated by the owner on 2026-11-30.
 
-Asked whether a second run should be refused while one is trading, he answered: *"并发啊 肯定并发… 凭什么跑实盘的
-时候我后面不能回测别的东西"*. An earlier increment (S3-a) refused a second live/paper start; **D-20** retires
+Asked whether a second run should be refused while one is trading, he answered, rendered from his Chinese: *"Concurrency,
+ obviously concurrency… why, because something is running on the live account, should I not be able to backtest something else
+ afterwards?"*. An earlier increment (S3-a) refused a second live/paper start; **D-20** retires
 that refusal. What stays pinned here is the half of his sentence that is a requirement rather than a preference:
 **a backtest may always run beside a live/paper run that is trading.** A backtest owns no broker, so refusing
 one would block analysis for no reason at all.
