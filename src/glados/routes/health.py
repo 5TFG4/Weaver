@@ -84,9 +84,9 @@ def resolve_trading_mode(request: Request) -> Literal["paper", "mock", "not_conf
 
     ``paper`` — a broker adapter is connected and the credentials behind it are paper
     credentials, which is the only mode ``create_app`` ever connects (``app.py:114``).
-    ``mock`` — credentials exist but nothing connected, so every order the screen shows
-    comes out of ``MockOrderService``, and every price out of the stored bars — which
-    P2-0 makes refuse rather than invent when there is nothing current to serve.
+    ``mock`` — credentials exist but nothing connected, so every price comes out of the stored bars, which P2-0
+    makes refuse rather than invent when there is nothing current to serve. Orders no longer belong to this mode:
+    since F-43 an unconfigured order read answers 503 instead of inventing a book.
     ``not_configured`` — no broker credentials at all, and no adapter.
 
     Known gap, not papered over: a **live**-money adapter has no word in this

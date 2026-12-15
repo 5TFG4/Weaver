@@ -337,7 +337,8 @@ class AlpacaAdapter(ExchangeAdapter):
                 # error_code is deliberately left empty: the venue's own code (40310000 in the measured case) is
                 # already inside this sentence, and no HTTP surface maps error_code today (src/glados/routes/orders.py
                 # maps reject_reason only), so parsing it out would add a second shape to handle for a column nobody
-                # displays. A structured code lives in text only, here on purpose.
+                # displays. A structured code lives in text only, here on purpose -- and the trigger to fill it: the day some
+# surface filters or displays by code, this slot gets populated, because that day makes the omission a bug.
                 reason = getattr(response, "reject_reason", None) or response.status
                 return OrderSubmitResult(
                     success=False,

@@ -33,31 +33,20 @@ def mock_veda_service() -> MagicMock:
 
 
 @pytest.fixture
-def mock_order_service() -> MagicMock:
-    """Create mock OrderService (legacy)."""
-    service = MagicMock()
-    service.list = AsyncMock(return_value=([], 0))
-    service.get = AsyncMock(return_value=None)
-    return service
-
-
-@pytest.fixture
-def app_with_veda(mock_veda_service: MagicMock, mock_order_service: MagicMock) -> FastAPI:
+def app_with_veda(mock_veda_service: MagicMock) -> FastAPI:
     """Create FastAPI app with VedaService configured."""
     app = FastAPI()
     app.include_router(router)
     app.state.veda_service = mock_veda_service
-    app.state.order_service = mock_order_service
     return app
 
 
 @pytest.fixture
-def app_without_veda(mock_order_service: MagicMock) -> FastAPI:
+def app_without_veda() -> FastAPI:
     """Create FastAPI app WITHOUT VedaService (not configured)."""
     app = FastAPI()
     app.include_router(router)
     app.state.veda_service = None
-    app.state.order_service = mock_order_service
     return app
 
 
