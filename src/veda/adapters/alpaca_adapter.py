@@ -334,11 +334,16 @@ class AlpacaAdapter(ExchangeAdapter):
                 # event, the UI badge) rendered a rejection with an empty reason. F-42.
                 # Move the venue's words; do not classify them. No code table, no "which refusals are fatal" list:
                 # Alpaca's codes are theirs to define and theirs to change.
-                # error_code is deliberately left empty: the venue's own code (40310000 in the measured case) is
-                # already inside this sentence, and no HTTP surface maps error_code today (src/glados/routes/orders.py
-                # maps reject_reason only), so parsing it out would add a second shape to handle for a column nobody
-                # displays. A structured code lives in text only, here on purpose -- and the trigger to fill it: the day some
-                # surface filters or displays by code, this slot gets populated, because that day makes the omission a bug.
+                # error_code is left empty here, and an earlier note of mine here was wrong in a way worth keeping:
+                # the slot is not empty in production -- the exception door below fills it with our own constant
+                # "ALPACA_ERROR" (line 361), while Alpaca's own code (40310000 measured) lives only inside the text.
+                # Accurate statement: no surface carries a *venue* code, not "nothing is carried". Parsing the venue's
+                # code out is still refused today (routes/orders.py maps reject_reason only); the trigger to revisit
+                # is the day a surface filters or displays by code.
+                #
+                # What error_message holds, since "the venue told us" would overstate it: here it is the venue's own
+                # reject_reason; on the other door it is str(exc) of whatever the submit call raised -- the venue's
+                # sentence when the venue raised, our own bug's text when our code raised. Both land on REJECTED.
                 reason = getattr(response, "reject_reason", None) or response.status
                 return OrderSubmitResult(
                     success=False,
