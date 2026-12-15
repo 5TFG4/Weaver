@@ -334,13 +334,13 @@ jobs:
       ALPACA_PAPER_API_KEY: ${{ secrets.ALPACA_TEST_API_KEY }}
       ALPACA_PAPER_API_SECRET: ${{ secrets.ALPACA_TEST_API_SECRET }}
       ALPACA_PAPER_BASE_URL: https://paper-api.alpaca.markets
-      # The press reads the newest close with psql, from the same table the strategies read and the
-      # same path paper_run_seed.sh takes. Credentials are the service's own, nothing else.
-      PGHOST: 127.0.0.1
-      PGPORT: "5432"
-      PGUSER: weaver
-      PGPASSWORD: weaver
-      PGDATABASE: weaver_resting
+      # The press prices itself from the venue's own quote, so it reads no table: the PostgreSQL client
+      # variables this job used to carry are gone with that dependency (run 49623379959 waited 300s on
+      # our bar store and landed nothing). The service still needs its own DB_URL above; that is separate.
+      # The quote read is credited separately from the trading pair, same as the paper-run job's quote
+      # step does, and no fragment of either is ever printed.
+      QUOTE_KEY: ${{ secrets.ALPACA_TEST_API_KEY }}
+      QUOTE_SECRET: ${{ secrets.ALPACA_TEST_API_SECRET }}
       RESTING_SYMBOL: BTC/USD
       RESTING_QTY: "0.001"
 
@@ -397,7 +397,18 @@ jobs:
         # from the cancel, not the access tail.
         run: |
           echo "Service log total lines: $(wc -l < /tmp/weaver.log || echo "read unavailable: wc (the service may never have started, no log file)")"
-          if [ -r /tmp/weaver.log ]; then echo "cancel/error line count: $(grep -icE 'cancel|error|traceback' /tmp/weaver.log || true)"; else echo "cancel/error line count: read unavailable (/tmp/weaver.log missing or unreadable)"; fi
+          # How much of that file is the application talking, rather than uvicorn talking about itself.
+          # Measured across the presses we can read (run 49464748101: 1058 log lines, ``[src.`` hits 0;
+          # ours: 6 lines, 0) -- the app's own logger has never reached this file, while alembic's CLI
+          # logging does (10 lines, it configures its own). So a grep for "error" here counts uvicorn
+          # access lines and nothing else, and "no errors in the service log" is not evidence of
+          # anything. Printing the denominator is the cheapest way to keep that from being forgotten,
+          # which is why the old bare "cancel/error line count: 0" line is gone rather than qualified.
+          if [ -r /tmp/weaver.log ]; then
+            echo "of which application log lines ("[src."): $(grep -cE '\[src\.' /tmp/weaver.log || true) -- 0 means app logging never reached this file, so silence here proves nothing"
+          else
+            echo "of which application log lines ([src.): read unavailable (/tmp/weaver.log missing or unreadable)"
+          fi
           grep -iE "cancel|order|error|traceback" /tmp/weaver.log | tail -60 || true
           echo "--- tail 40 ---"
           tail -40 /tmp/weaver.log || true

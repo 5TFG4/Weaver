@@ -37,6 +37,7 @@ import subprocess
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from typing import Any
 
@@ -125,31 +126,58 @@ def venue_open_orders() -> list[dict[str, Any]] | None:
     return payload["open_orders"] or []
 
 
-def newest_close() -> float | None:
-    """The newest 1m close the service's own refresh landed, via psql (the table strategies read)."""
-    sql = (
-        f"select close from bars where symbol='{SYMBOL}' and timeframe='1m' "
-        "order by timestamp desc limit 1"
+def market_ask() -> float | None:
+    """The venue's own ask, read without placing an order -- the only honest price to sit a limit far under.
+
+    Why this replaced a read of our own ``bars`` table: on the first dispatch (run ``49623379959``) the
+    press waited 300s for a fresh 1m close, got zero rows, and reported NOT COVERED without ever reaching
+    the order path. Two things were wrong with that dependency. It pulled a *feed* question into a press
+    about *cancelling*, and it read the wrong source for a price -- the rule is already written in
+    ``alpaca-integration.yml``'s quote step: our bar store holds whatever our own refresh last landed, so
+    its newest close is no guarantee about the market at this second. The venue's quote endpoint is, and
+    it is read-only.
+
+    Endpoint: https://docs.alpaca.markets/us/reference/cryptolatestquotes-1 -- and, as that step also
+    says, a quote guarantees neither a fill nor acceptance. It is used for distance only; it enters no
+    verdict, and no fragment of a credential is ever printed.
+    """
+    key, secret = os.environ.get("QUOTE_KEY"), os.environ.get("QUOTE_SECRET")
+    if not key or not secret:
+        log("venue ask: read unavailable (QUOTE_KEY / QUOTE_SECRET not injected)")
+        return None
+    url = (
+        "https://data.alpaca.markets/v1beta3/crypto/us/latest/quotes?symbols="
+        + urllib.parse.quote(SYMBOL)
+    )
+    request = urllib.request.Request(
+        url, headers={"APCA-API-KEY-ID": key, "APCA-API-SECRET-KEY": secret}
     )
     try:
-        out = subprocess.run(
-            ["psql", "-Atc", sql], capture_output=True, text=True, timeout=30, check=False
-        )
-    except Exception as exc:  # noqa: BLE001
-        log(f"newest close: read unavailable ({exc})")
+        with urllib.request.urlopen(request, timeout=30) as response:
+            payload = json.loads(response.read() or b"{}")
+    except Exception as exc:  # noqa: BLE001 - an unread quote is reported, and the press stops honestly
+        log(f"venue ask: read unavailable ({type(exc).__name__}: {exc})")
         return None
-    if out.returncode != 0:
-        log(f"newest close: read unavailable (exit {out.returncode}): {out.stderr.strip()[:200]}")
+    quotes = payload.get("quotes")
+    if not isinstance(quotes, dict):
+        log(f"venue ask: read unavailable (no quotes object in {sorted(payload)})")
         return None
-    value = out.stdout.strip()
-    if not value:
-        log(f"newest close: no rows for {SYMBOL}/1m yet")
+    quote = quotes.get(SYMBOL)
+    if quote is None:
+        # The quote step in the paper-run job learned this already: an empty or off-symbol answer speaks.
+        log(f"venue ask: no quote returned for {SYMBOL} (keys returned: {sorted(quotes)})")
         return None
+    ask = quote.get("ap")
     try:
-        return float(value)
-    except ValueError:
-        log(f"newest close: unparsable value {value!r}")
+        value = float(ask)
+    except (TypeError, ValueError):
+        log(f"venue ask: unparsable ask {ask!r} for {SYMBOL}")
         return None
+    if value <= 0:
+        log(f"venue ask: non-positive ask {value} for {SYMBOL}")
+        return None
+    log(f"venue ask for {SYMBOL}: {value} (quote time {quote.get('t')}; no order placed)")
+    return value
 
 
 def wait_for(description: str, probe, timeout: int) -> Any:
@@ -178,19 +206,23 @@ def main() -> int:
     if not wait_for("/api/v1/healthz ready", lambda: api("GET", "/api/v1/healthz")[0] == 200, 120):
         raise SystemExit("the service never came up: /api/v1/healthz never returned 200")
 
-    # --- 0. a price to sit far below, taken from the service's own bar store ------------------
-    close = wait_for(
-        f"a fresh {SYMBOL}/1m close to price the limit against", newest_close, BARS_TO_WAIT
+    # --- 0. a price to sit far below, taken from the venue's own quote -------------------------
+    ask = wait_for(
+        f"a {SYMBOL} quote from the venue, to price the limit against", market_ask, BARS_TO_WAIT
     )
-    if not close:
-        # No price is not a pass and not a cancel failure: the press never got to the venue.
+    if not ask:
+        # Not a pass, not a cancel failure: the press never reached the venue. The half it could not reach
+        # is named, and nothing about the cancel is inferred from the silence.
         log(
-            f"REAL FAILURE: no fresh {SYMBOL}/1m close inside {BARS_TO_WAIT}s, so no limit price could be set"
+            f"the venue returned no readable ask for {SYMBOL} inside {BARS_TO_WAIT}s, so no limit price could be set"
         )
-        print("VERDICT: NOT COVERED -- no bar to price the limit order against")
-        return 2
-    limit_price = round(close * LIMIT_FRACTION, 2)
-    log(f"newest close {close}; limit buy at {limit_price} ({LIMIT_FRACTION} of close), qty {QTY}")
+        NOT_COVERED.append(
+            f"the whole press -- no venue quote for {SYMBOL} to price a limit against, so no order was placed "
+            "and the cancel was never attempted"
+        )
+        return _verdict()
+    limit_price = round(ask * LIMIT_FRACTION, 2)
+    log(f"venue ask {ask}; limit buy at {limit_price} ({LIMIT_FRACTION} of ask), qty {QTY}")
 
     # --- 1. a run to own the order, never started ----------------------------------------------
     status, run = api(

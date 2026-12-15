@@ -12,6 +12,11 @@ carry the verdict. These tests pin that, because the bug was invisible to every 
 the press's own smoke path (no venue credentials) stops long before the cancel, and the lane cannot
 reach this file at all.
 
+The third class pins the pricing read. The first dispatch of the press waited 300s for a row in our own
+``bars`` table, got nothing, and stopped before the order path (run ``49623379959``); it now prices from
+the venue's quote, and a quote that cannot be read must produce NOT COVERED rather than a crash or a
+guessed number.
+
 The second test pins the other thing review caught: a bare ``workflow_dispatch`` used to start both
 manual presses at once, and both presses act on the same disposable account. One dispatch, one press.
 """
@@ -136,3 +141,61 @@ class TestOneDispatchOnePress:
             assert "workflow_dispatch" in gate and f"inputs.press == '{choice}'" in gate, (
                 f"{job} must run only when its own press is chosen"
             )
+
+
+class TestPricingComesFromTheVenue:
+    """A quote that cannot be read is reported; it is never guessed at."""
+
+    def test_missing_credentials_read_as_unavailable(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        module = _load_press(monkeypatch)
+        monkeypatch.delenv("QUOTE_KEY", raising=False)
+        monkeypatch.delenv("QUOTE_SECRET", raising=False)
+        assert module.market_ask() is None
+
+    def test_a_quote_object_without_the_symbol_reads_as_unavailable(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        module = _load_press(monkeypatch)
+        monkeypatch.setenv("QUOTE_KEY", "k")
+        monkeypatch.setenv("QUOTE_SECRET", "s")
+        payload = json.dumps({"quotes": {"ETH/USD": {"ap": 1}}}).encode()
+        monkeypatch.setattr(
+            module.urllib.request, "urlopen", lambda *_a, **_k: _FakeResponse(payload)
+        )
+        assert module.market_ask() is None
+
+    def test_a_non_positive_ask_is_not_a_price(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        module = _load_press(monkeypatch)
+        monkeypatch.setenv("QUOTE_KEY", "k")
+        monkeypatch.setenv("QUOTE_SECRET", "s")
+        payload = json.dumps({"quotes": {module.SYMBOL: {"ap": 0}}}).encode()
+        monkeypatch.setattr(
+            module.urllib.request, "urlopen", lambda *_a, **_k: _FakeResponse(payload)
+        )
+        assert module.market_ask() is None
+
+    def test_a_real_ask_comes_back_as_a_number(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        module = _load_press(monkeypatch)
+        monkeypatch.setenv("QUOTE_KEY", "k")
+        monkeypatch.setenv("QUOTE_SECRET", "s")
+        payload = json.dumps({"quotes": {module.SYMBOL: {"ap": 60300.5, "t": 1}}}).encode()
+        monkeypatch.setattr(
+            module.urllib.request, "urlopen", lambda *_a, **_k: _FakeResponse(payload)
+        )
+        assert module.market_ask() == 60300.5
+
+
+class _FakeResponse:
+    """The smallest thing ``urlopen`` can be replaced with: a context-managed byte body."""
+
+    def __init__(self, body: bytes) -> None:
+        self._body = body
+
+    def __enter__(self) -> _FakeResponse:
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        return None
+
+    def read(self) -> bytes:
+        return self._body
