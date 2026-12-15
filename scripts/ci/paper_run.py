@@ -162,8 +162,17 @@ def run_orders(run_id: str) -> list[dict[str, Any]]:
     # two different facts; reading them as one costs the whole point of pressing.
     for o in orders:
         if o.get("status") == "rejected":
-            reason = o.get("reject_reason") or {}
-            VENUE_REJECTS.append(f"{o.get('id')} code={reason.get('code')} message={reason.get('message')!r}")
+            reason = o.get("reject_reason")
+            # Measured, twice: reject_reason is not always an object. A press died at +41:51 on
+            # AttributeError: 'str' object has no attribute 'get' (run 49464748101 follow-up 49468952327) because
+            # these two lines assumed a dict -- the rig's own crash, reproduced locally before it was fixed.
+            # Read both shapes; do not start classifying which codes are fatal, that is the venue's business.
+            if isinstance(reason, str):
+                code, detail = None, reason
+            else:
+                reason = reason or {}
+                code, detail = reason.get("code"), reason.get("message")
+            VENUE_REJECTS.append(f"{o.get('id')} code={code} message={detail!r}")
     return orders
 
 
@@ -247,7 +256,8 @@ def main() -> int:
         ORDER_WAIT_SECONDS,
     )
     if not ordered:
-        NOT_COVERED.append(f"链路未覆盖：{ORDER_WAIT_SECONDS}s 内本运行没有下单（SMA 未出现交叉；合成线的交叉由真行情决定 → 可能是时机，也可能是链路）")
+        NOT_COVERED.append(f"链路未覆盖：{ORDER_WAIT_SECONDS}s 窗口内未观察到本运行订单，原因尚未确定"
+                          "（合成线的交叉由真行情决定，所以可能是时机，也可能是链路）")
         _finish(run_id)
         return _verdict()
 
@@ -412,15 +422,6 @@ def _verdict() -> int:
     # Both lists always print. A real failure used to return before the not-covered list was ever shown,
     # so a press with one red line and three unevaluable checks read as "one problem" — the reader had no
     # way to learn which checks never had a precondition to stand on. The exit code still follows failures.
-    # The count, printed without a verdict attached to it. A row count cannot name its own source: >50 means
-    # rows beyond what the seed wrote arrived from somewhere, and only in a CI job (fresh database, seed and
-    # ingest as the only writers) does "somewhere" narrow to the app itself. Against a long-lived database the
-    # same number would mean nothing at all. Read it together with 本次写入 N/50 and the timestamp below.
-    # bars the seed wrote, real bars are landing and the flip is a timing question; if it holds exactly 50, they
-    # are not, and the next thing to read is the run record's own symbol list. Unconditional -- and _fresh_bars
-    # logs "一根都没有" rather than nothing, so an empty store cannot hide behind silence.
-    log("收尾时行情存储（只报数与最新时间；根数不证明数据来源）：")
-    _fresh_bars()
     for line in VENUE_REJECTS:
         log(f"券商拒单：{line}")
     for line in FAILURES:
