@@ -1,7 +1,8 @@
 """A flatten closes what **its own run** opened, at its own size, and nothing else (S3-b, D-21).
 
 The contract, as the owner put it on 2026-11-30: the account outlives every run, so stopping must not
-liquidate it and flattening has to be its own deliberate act — *"stop 就一定要平仓吗？…这是个持续存在的账户呀"*.
+liquidate it and flattening has to be its own deliberate act — his words, rendered: *"does stopping have to mean flattening?
+… this is a persistent account"*.
 ``Stop`` now cancels and closes nothing; this file is about the other half: ``POST /api/v1/runs/{id}/flatten``.
 
 Three things these cases refuse to leave to a sentence:
