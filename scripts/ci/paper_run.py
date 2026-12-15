@@ -157,14 +157,15 @@ def run_orders(run_id: str) -> list[dict[str, Any]]:
         raise SystemExit(f"order read failed: HTTP {status} {payload}")
     orders = list(payload.get("items", []))
     # The venue answers a rejection with a code and a sentence, and until today that answer never reached the
-    # verdict: run 49464748101 carried code 40310000 ("cost basis must be >= minimal amount of order 10") in the
+    # verdict: run 49464748101 (dict shape, code 40310000, "cost basis must be >= minimal amount of order 10")
+    # printed it in the log while the verdict line said only 未覆盖; the bare-string shape is 49468952327's traceback.
     # log while the verdict line said only 未覆盖. "The venue refused us" and "there was nothing to evaluate" are
     # two different facts; reading them as one costs the whole point of pressing.
     for o in orders:
         if o.get("status") == "rejected":
             reason = o.get("reject_reason")
             # Measured, twice: reject_reason is not always an object. A press died at +41:51 on
-            # AttributeError: 'str' object has no attribute 'get' (run 49464748101 follow-up 49468952327) because
+            # AttributeError: 'str' object has no attribute 'get' (run 49468952327 traceback) because
             # these two lines assumed a dict -- the rig's own crash, reproduced locally before it was fixed.
             # Read both shapes; do not start classifying which codes are fatal, that is the venue's business.
             if isinstance(reason, str):
