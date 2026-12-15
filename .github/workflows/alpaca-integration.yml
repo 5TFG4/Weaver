@@ -2,6 +2,13 @@ name: Alpaca Integration
 
 on:
   workflow_dispatch:
+    inputs:
+      seed_bars:
+        # Without this the job waits for real 1m tape to fill the strategy's slow window, which is the 45-minute
+        # wait the owner objected to. Seeding writes bars; it does not place orders -- see the script's own line.
+        description: "Write synthetic 1m bars first (orders and fills stay real); makes a crossover reachable in minutes"
+        type: boolean
+        default: false
   # No `schedule:` block, and it was removed rather than never written: #34 merged one by accident
   # (a `git commit --amend` changed only the message and left the stripping unstaged). GitHub evaluates
   # a workflow's schedule: only on the repository's default branch, so this one could not fire on `dev`
@@ -156,6 +163,14 @@ jobs:
             sleep 2
           done
           echo "the service never became healthy"; tail -40 /tmp/weaver.log; exit 1
+
+      # Before the driver, so the strategy's first poll already sees the seeded window. The script's last line
+      # states which half of this run is synthetic and which half is the venue; it exits non-zero when the bars
+      # did not land or the seeded shape produced no fresh crossover -- a press that cannot trigger is reported,
+      # never rounded up to a pass.
+      - name: Seed bars (synthetic; orders and fills stay real)
+        if: inputs.seed_bars
+        run: bash scripts/ci/paper_run_seed.sh
 
       - name: Drive one paper run over the real API
         run: python scripts/ci/paper_run.py
