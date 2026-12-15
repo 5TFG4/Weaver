@@ -144,16 +144,21 @@ jobs:
 
       # Said out loud, because it is the one interference that can quietly invalidate the run. The
       # trigger was read off ``alpaca-integration.yml`` rather than assumed, and it is not the obvious
-      # one: the clearing job runs on ``push`` to ``main`` and on a same-repository ``pull_request``
-      # whose paths touch ``src/veda/**`` -- **which means a pull request clears the account the moment
-      # it is opened or pushed to, whether or not anyone ever merges it, and merging into ``dev`` runs
-      # nothing at all.** A sentence naming the wrong mechanism would be followed in the wrong direction
-      # at the moment it matters, so it names the right one. D-20 refuses an interlock, so the whole
+      # one: the clearing job runs off a same-repository ``pull_request`` or a ``push`` to ``main`` whose
+      # paths hit that file's own ``on:`` list -- **which means a pull request clears the account the
+      # moment it is opened or pushed to, whether or not anyone ever merges it, and merging into ``dev``
+      # runs nothing at all.** The list is *pointed at*, never copied: it already grew once (``src/veda/**``
+      # was the whole story for a day, then ``tests/integration/veda/**`` and the workflow file itself
+      # joined it -- a PR that edits the lane's definition is itself a lane run, demonstrated by #75),
+      # and a copied list expires in silence. A sentence naming the wrong mechanism would be followed in
+      # the wrong direction at the moment it matters, which is a smaller version of the same defect. D-20 refuses an interlock, so the whole
       # mechanism is this line plus the cell in CREDENTIALS_AND_ACCOUNTS.md section 3.
       - name: Say what is about to be shared
         run: |
           echo "A soak is now in flight on the disposable account (${{ github.repository }}, run ${{ github.run_id }})."
-          echo "While this job runs, do not open or push a pull request that touches src/veda/**, and do not push to main."
+          echo "While this job runs, change nothing that trips the Alpaca lane."
+          echo "  What trips it is the on: path list in .github/workflows/alpaca-integration.yml -- three paths"
+          echo "  today, one of them that workflow file itself, so editing the lane's own definition is a lane run."
           echo "  The venue lane runs off those events' own checks -- not off a merge -- and it cancels and"
           echo "  flattens the whole account six times per run. This job's final local-to-venue reconciliation"
           echo "  would then be measuring what the lane did to the account, not what the soak did."
