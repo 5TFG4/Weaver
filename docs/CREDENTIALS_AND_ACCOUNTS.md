@@ -39,7 +39,7 @@ a guard that turns itself off silently is not a guard.
 | Door | Cost per run | Source |
 | --- | --- | --- |
 | Venue lane (`alpaca-paper`), triggered by any of the three paths named in section 2 | **6 order-shaped calls + 6 account-wide cleanups** | `[lane-spend] 本次车道累计：6 笔下单/平仓（被计数包裹的调用；未走适配器的路径不计入），6 次收尾全账户清理（会撤销并平掉整个账户）` -- run `46566898264`, job `142368017849`, head `f5e452ef4b230fd5737e43a1e69119be0b470cf2` |
-| Seeded fast gate | designed at **<= 2 orders/run** (about 30-60/month, paper). No separate counter: the orders are already visible in the press's own `本运行订单` line | Not built yet |
+| Seeded fast gate | designed at **<= 2 orders/run** (about 30-60/month, paper). No separate counter: the orders are already visible in the press's own `本运行订单` line | Not built yet **Never two presses against the same account at the same time:** every job brings its own fresh database, so the only shared surface is the venue account. This is a habit to keep, **not a lock to build** -- an interlock here was considered and rejected (D-20), and adding one would be the defensive pattern the reviewer has refused all week. |
 | Real-market press | <= 2 (one entry, one close) | Press `46559595962`: one buy filled at 60300.5, one close |
 
 **The second number in the lane row is the one that mattered.** It explains a leftover `BTCUSD` position that
