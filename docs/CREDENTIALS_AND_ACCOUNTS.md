@@ -11,7 +11,7 @@
 
 | Source | Names | Who puts it there | Reach |
 | --- | --- | --- | --- |
-| GitHub Actions secrets | `ALPACA_PAPER_API_KEY`, `ALPACA_PAPER_API_SECRET` today; `ALPACA_TEST_API_KEY`, `ALPACA_TEST_API_SECRET` **planned, not yet created** | The owner, in repository settings | CI only. Injected per job (`.github/workflows/alpaca-integration.yml:72-73`, `:118-120`); the driver reads `os.environ` (`scripts/ci/venue_snapshot.py:33-34`) |
+| GitHub Actions secrets | **`ALPACA_TEST_API_KEY` / `ALPACA_TEST_API_SECRET`** -- the only pair injected into any job (lane and press both map it into the app's single paper config, `src/config.py:67`, per the reviewer's ruling not to invent a second reader). `ALPACA_PAPER_*` is stored but **injected nowhere** since 2026-12-15 UTC | The two CI jobs above; nothing else |
 | Local `.env`, generated | `docker/example.env` is the tracked template (placeholders only, verified by classification 2026-11-30 America/New_York / 2026-12-01 UTC, no value printed); `docker/init-env.sh` copies it and injects secrets | Whoever runs it, on their own machine | Local dev and compose (`docker/docker-compose.yml:16-17`) |
 | Deployment host (ruled D-9/D-11) | Two files **outside the repository**, mode 600: dev carries paper only, prod carries paper and live | The owner, on the host | **The application recognises exactly one filename: `.env`** (`src/config.py:23`, `:77`, `:142` -- `SettingsConfigDict(env_file=".env")`). The plan's sentence "the app reads only the file `WEAVER_CREDENTIALS` names" describes a mechanism that **was never implemented**: that name appears only in `docs/RELIABILITY_PLAN.md:24`, `:30`, and nowhere in `src/`, `scripts/`, or `docker/`. Ruled 2026-12-01: the document moves to match the code; the variable is **not** to be implemented, because a third supply path is exactly what this file exists to prevent |
 | Nowhere else | -- | -- | **Never in git, never pasted into a chat or a log, never printed by a report.** `.gitignore:128` is `.env*`, so a filled `.env` cannot be staged by accident; the template is the tracked exception |
@@ -26,8 +26,8 @@ this project's history has happened inside CI. "Cannot reach the broker locally"
 
 | Account | Key pair | What runs here | What it may destroy |
 | --- | --- | --- | --- |
-| `test-paper` (new, owned by the owner, named by him 2026-11-30 America/New_York) | `ALPACA_TEST_*` -- **to be created; nothing reads it yet** | The venue lane on a push touching any of its three trigger paths (``src/veda/**``, ``tests/integration/veda/**``, or ``alpaca-integration.yml`` itself, :16-17/:21-22); the seeded fast gate; manual presses | Everything. The lane's teardown calls `close_all_positions` once per test: **6 account-wide wipes per lane run** (measured, section 3) |
-| `soak-paper` (the old paper account; rename pending the owner) | `ALPACA_PAPER_*` | Forward paper soak -- the strategy running for observation, the state a human reads | Nothing automated. Once the lane moves off it, **no automated step will ever empty this account**, which is what makes its contents trustworthy evidence |
+| `test-paper` (nicknamed by the owner, shown in his Alpaca dashboard 2026-12-14 America/Detroit) | `ALPACA_TEST_API_KEY` / `ALPACA_TEST_API_SECRET` -- **added to Actions secrets 2026-12-15 UTC** | The venue lane and every press authenticate here | **Everything, by design**: the lane's teardown calls `close_all_positions` once per test (6 account-wide wipes per run) and a press flattens positions |
+| `soak-paper` (the old paper account; **renamed by the owner 2026-12-14 America/New_York**) | `ALPACA_PAPER_*` | Forward paper soak -- the strategy running for observation, the state a human reads | Nothing automated. Once the lane moves off it, **no automated step will ever empty this account**, which is what makes its contents trustworthy evidence |
 
 **Hard rule: no fallback from `ALPACA_TEST_*` to `ALPACA_PAPER_*` -- a bottleneck inside one process, not a network boundary.** A destructive caller that cannot find test
 credentials must fail loudly. A fallback would mean some future self-test silently empties the account a human
@@ -54,7 +54,7 @@ isolation, which is the lane's whole purpose, to save paper orders.
 
 | # | Ruling | Given |
 | --- | --- | --- |
-| CRED-1 | Split accounts by blast radius: destructive automation on `test-paper`, human-facing soak on `soak-paper` | Owner, 2026-11-30 America/New_York |
+| CRED-1 | Destructive automation runs on the disposable account only; the soak account is never an automation target | Owner, 2026-11-30 America/New_York; **implemented 2026-12-15 UTC** (lane + press inject `ALPACA_TEST_*` only) |
 | CRED-2 | No fallback between the two pairs; absent test credentials is a hard failure | Reviewer, 2026-12-01 UTC -- **signed**. Its basis is measured, not hoped: `ALPACA_TEST_*` exists nowhere yet (section 5), so **as of today every push touching one of the lane's three trigger paths -- src/veda/**, tests/integration/veda/**, or the workflow file itself (alpaca-integration.yml:16-17, :21-22) -- runs its account-wide teardown against the account the owner is reading, so a test-only change costs the same 6 + 6** -- that is the real form of key-mixing, not a hypothetical |
 | CRED-3 | Measured numbers go into commit messages, not PR bodies -- git keeps them forever and needs no token scope (`gh pr edit` was denied by the token on 2026-11-30 America/New_York) | Reviewer, 2026-12-01 UTC |
 | CRED-4 | Leave the lane's six account-wide cleanups alone; visibility, not optimisation | Reviewer, 2026-12-01 UTC |
@@ -63,7 +63,7 @@ isolation, which is the lane's whole purpose, to save paper orders.
 
 ## 5) What is not true yet
 
-- `ALPACA_TEST_*` exists in no workflow, script, or secret store as of this writing. Until it does, **all
+The venue lane and the press now run on `test-paper`, but **the first run against it has not happened yet** -- so which account gets emptied is currently a claim from the workflow text, not from a log line. The next lane run proves it, because that run prints the account it wiped (status, currency, cash). Until then this line is the honest boundary.
   automation still runs on the old paper account**, and that account is still the one being wiped per push.
 - The venue cannot say what a key is. The lane log now names the account it empties (status, currency, cash) and our own requested mode, but no field of `GET /v2/account` proves paper-vs-live, and our stack does not carry the account number -- so "which account" is answered from the lane log, and "is this key really paper" is answered by the machine it runs on, not by the venue.
   files, which is exactly what this file is meant to replace.
