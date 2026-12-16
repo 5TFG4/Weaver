@@ -43,8 +43,15 @@ from typing import Any
 
 SYMBOL = os.environ.get("RESTING_SYMBOL", "BTC/USD")
 # Notional has to clear the venue's own floor (it writes $10 into its rejection text, code
-# 40310000 -- see the paper-run job's comment). The limit price is half the newest close, so the
+# 40310000 -- see the paper-run job's comment). The limit price is half the venue ask, so the
 # quantity is sized against that halved price, not against the market price.
+# Alpaca accepts only ``gtc`` and ``ioc`` for crypto -- https://docs.alpaca.markets/us/reference/postorder
+# states "Crypto trading: gtc, ioc" under the TIF breakdown -- and a ``day`` crypto order is a rejection, not a
+# fill. The press that first reached the venue heard it from the venue (run 49626369024): our row came back
+# ``"status": "rejected"`` with ``reject_reason`` code 42210000, "invalid crypto time_in_force". It had been
+# sending "day", copied from the request schema's default, which is equity vocabulary. This is a fact about
+# the venue rather than a preference, so a test pins it: see tests/unit/test_resting_order_press.py.
+TIME_IN_FORCE = "gtc"
 QTY = os.environ.get("RESTING_QTY", "0.001")
 # How far below the market the buy limit sits. Half is not a safety margin invented for the test:
 # it is the distance at which "did it fill?" has an obvious answer inside a 10-minute press, and it
@@ -257,7 +264,7 @@ def main() -> int:
             "order_type": "limit",
             "qty": QTY,
             "limit_price": f"{limit_price}",
-            "time_in_force": "day",
+            "time_in_force": TIME_IN_FORCE,  # the only kind of value a crypto venue takes; see the constant
         },
     )
     dump("place limit order", {"http": status, "body": placed})

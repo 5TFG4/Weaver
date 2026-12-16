@@ -199,3 +199,20 @@ class _FakeResponse:
 
     def read(self) -> bytes:
         return self._body
+
+
+class TestTheTimeInForceIsOneTheVenueAccepts:
+    """The second dispatch died here, and the venue was right.
+
+    Alpaca's crypto venues accept ``gtc`` and ``ioc`` only
+    (https://docs.alpaca.markets/us/reference/postorder); run 49626369024 sent ``day`` -- the request
+    schema's default, which is equity vocabulary -- and the order was rejected with code 42210000.
+    """
+
+    def test_the_press_asks_for_a_crypto_valid_time_in_force(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        module = _load_press(monkeypatch)
+        assert module.TIME_IN_FORCE in {"gtc", "ioc"}, (
+            f"{module.TIME_IN_FORCE!r} is equity vocabulary; a crypto venue rejects it before the order can rest"
+        )
