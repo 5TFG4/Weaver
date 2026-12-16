@@ -226,11 +226,16 @@ def venue_position(snapshot: dict[str, Any] | None) -> float | None:
     return 0.0
 
 
-def our_net_position() -> float | None:
-    """What our books say we hold, summed over the fills and signed by their side.
+def our_net_position(run_id: str) -> float | None:
+    """What this run's own books say it holds, summed over its fills and signed by their side.
 
-    The column names were read off the schema rather than guessed: ``fills`` carries its own ``side``
-    and calls the size ``quantity`` (``qty``/``ts`` do not exist on it), so no join is needed.
+    **Scoped to the run, because the sentence that consumes it says "this run".** The unscoped version
+    summed the whole ``fills`` table and was true to its name only because CI hands each dispatch a clean
+    database; the moment a database is reused -- D-25's six-hour session, a rerun, a shared store -- other
+    runs' fills would become this run's position, and the flatten guard below would judge a FAILURE on that
+    borrowed number. The join keys were read off the schema: ``fills.order_id`` is the Veda internal order
+    id (src/walle/models.py:245-247) and ``veda_orders`` carries ``run_id``. ``fills`` names its size
+    ``quantity`` and carries its own ``side`` (``qty``/``ts`` do not exist on it).
 
     Coalesced to ``'0'``, not to a word. The same placeholder used to sit in this query and in
     ``newest_bar``, and the two needed the opposite fix: an empty *timestamp* case really is "nothing yet"
@@ -240,7 +245,8 @@ def our_net_position() -> float | None:
     that comparison was never measured.
     """
     rows = psql(
-        "select coalesce(sum(case when lower(side)='buy' then quantity else -quantity end)::text,'0') from fills"
+        "select coalesce(sum(case when lower(f.side)='buy' then f.quantity else -f.quantity end)::text,'0') "
+        f"from fills f join veda_orders o on o.id = f.order_id where o.run_id='{run_id}'"
     )
     if not rows:
         return None
@@ -298,7 +304,8 @@ def feed_counts(run_id: str) -> tuple[int | None, int | None]:
     ``data.WindowReady`` (src/events/types.py:81) is the answer ``handle_live_fetch_window`` appends only
     after the stored-bar read succeeds (src/glados/app.py:288 -> app.py:79 -> market_data_service.py), so
     **requests above answers is the shape of a swallowed feed failure** -- which is the one thing this
-    driver could not see in run 49719773940 (``grep -c liveness`` over the service's own log: 0).
+    driver could not see in runs 49719773940 and 49727259122 (``grep -c liveness`` over the service's own
+    log: 0 in both).
     """
     counts: list[int | None] = []
     for event_type in ("live.FetchWindow", "data.WindowReady"):
@@ -606,6 +613,9 @@ def cut_network(run_id: str) -> None:
         FAILURES.append("the service stopped answering /healthz during the cut and never came back")
         return
     status = (run_state(run_id) or {}).get("status")
+    # Printed before any judgement: this segment's result is only worth what its reading is, and "the run
+    # was live" is a reading that has to appear in the log or the resume claim is NOT COVERED, not a pass.
+    log(f"cut drill: run status at the cut = {status!r}")
     if status not in {"running", "pending"}:
         # Both claims below belong to a live run. The refresher feeds PENDING/RUNNING runs only
         # (liveness.py:78-95), so a run that reads ERROR has nothing left to resume -- "unmeasurable" is
@@ -640,9 +650,9 @@ def cut_network(run_id: str) -> None:
 # ------------------------------------------------------------------ segment: reconcile ---------
 
 
-def reconcile() -> None:
-    """Our books against the venue's, as numbers from each side, before anything is flattened."""
-    ours = our_net_position()
+def reconcile(run_id: str) -> None:
+    """This run's own books against the account, as numbers from each side, before anything is flattened."""
+    ours = our_net_position(run_id)
     snapshot = venue_snapshot()
     theirs = venue_position(snapshot)
     dump("reconciliation (before flatten)", {"ours_net": ours, "venue_position": theirs})
@@ -725,7 +735,7 @@ def flatten(run_id: str) -> None:
     # nothing (``close_requests: []``) while the 0.0009975 on the books had been left by the earlier probe,
     # so the old FAILURE accused this run of a debt it never took on.
     fills = our_run_fill_count(run_id)
-    ours = our_net_position()
+    ours = our_net_position(run_id)
     closes = (body or {}).get("close_requests") if isinstance(body, dict) else None
     if fills is None or closes is None or ours is None:
         NOT_COVERED.append(
@@ -736,7 +746,8 @@ def flatten(run_id: str) -> None:
         FAILURES.append(
             f"our own books say this run holds {ours} of {SYMBOL} (fills: {fills}) and its flatten "
             f"returned no close request at all (venue still: {venue_position(venue_snapshot())!r}) -- a "
-            f"run that holds must be closable; the venue's own words: {(body or {}).get('refused')!r}"
+            f"run that holds must be closable; our own endpoint's words, not the venue's: "
+            f"{(body or {}).get('refused')!r}"
         )
     else:
         NOT_COVERED.append(
@@ -902,7 +913,7 @@ def main() -> int:
     post_restart = min(20.0, SOAK_MINUTES / 6)
     log(f"post-restart observation window: {post_restart} minutes")
     soak_window(run_id, post_restart, label="post_restart")
-    reconcile()
+    reconcile(run_id)
     requested, answered = feed_counts(run_id)
     OBSERVED["feed_windows_requested"] = requested
     OBSERVED["feed_windows_answered"] = answered
