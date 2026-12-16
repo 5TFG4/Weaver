@@ -391,6 +391,20 @@ def restart_service(run_id: str) -> None:
 def cut_network(run_id: str) -> None:
     """Point the venue hostnames at localhost, hold, restore. The mechanism is written down because
     what it simulates is narrower than 'the network': a refused connection, not a stalled socket."""
+    # Saved before anything is touched, and put back as bytes rather than pattern-matched away. The
+    # first dispatch's restore ran ``sed`` with three expressions joined by ``|``, which is not sed
+    # syntax: it exited 1, deleted nothing, and the driver printed "remaining matching lines: 3" and
+    # then went on to wait five minutes for a bar that could not possibly arrive (run 49707581708).
+    # A restore is only a restore when the file is shown to be back.
+    try:
+        with open("/etc/hosts", "rb") as handle:
+            saved_hosts = handle.read()
+    except OSError as exc:
+        NOT_COVERED.append(
+            f"the network-cut drill -- /etc/hosts could not be read before cutting ({type(exc).__name__}: "
+            f"{exc}), so it could not be put back afterwards"
+        )
+        return
     hosts_lines = "".join(f"127.0.0.1 {h}\n" for h in VENUE_HOSTS)
     write = subprocess.run(
         ["sudo", "tee", "-a", "/etc/hosts"],
@@ -410,15 +424,9 @@ def cut_network(run_id: str) -> None:
     time.sleep(CUT_SECONDS)
     # Restore before judging anything: a press that leaves the runner unable to reach the venue would
     # poison the next job in the same runner.
-    sed = subprocess.run(
-        [
-            "sudo",
-            "sed",
-            "-i",
-            "-e",
-            "|".join(f"/^127.0.0.1 {h}$/d" for h in VENUE_HOSTS),
-            "/etc/hosts",
-        ],
+    restore = subprocess.run(
+        ["sudo", "tee", "/etc/hosts"],
+        input=saved_hosts,
         capture_output=True,
         timeout=30,
         check=False,
@@ -429,9 +437,18 @@ def cut_network(run_id: str) -> None:
         text=True,
         check=False,
     )
+    left = (restored.stdout or "").strip() or "0"
     log(
-        f"/etc/hosts restored (sed exit {sed.returncode}); remaining matching lines: {restored.stdout.strip() or '0'}"
+        f"/etc/hosts restored (restore exit {restore.returncode}); remaining matching lines: {left}"
     )
+    if restore.returncode != 0 or left != "0":
+        # The claim would be indefensible in either direction: with the venue still blackholed, a stall
+        # after the cut is ours, and a recovery we happen to see is measured against a file we broke.
+        NOT_COVERED.append(
+            f"the post-cut recovery claim -- the blackhole was not fully removed (restore exit "
+            f"{restore.returncode}, {left} line(s) still matching), so any silence after the cut may be "
+            "the hosts file and not the application"
+        )
 
     # The claim we can make is small and real: the process survived, and the feed resumed afterwards.
     alive = api("GET", "/api/v1/healthz")[0] == 200
@@ -545,6 +562,15 @@ def write_evidence() -> None:
             "the evidence export -- SOAK_EVIDENCE_CSV is unset, so nothing was written out"
         )
         return
+    target_dir = os.path.dirname(EVIDENCE_CSV) or "."
+    try:
+        os.makedirs(target_dir, exist_ok=True)
+    except OSError as exc:
+        NOT_COVERED.append(
+            f"the evidence export -- {target_dir} could not be created ({type(exc).__name__}: {exc}), "
+            "so item 2's precondition (that day's bars and config still existing afterwards) is not met"
+        )
+        return
     written: list[str] = []
     for name, sql in EVIDENCE_QUERIES.items():
         target = os.path.join(os.path.dirname(EVIDENCE_CSV) or ".", f"{name}.csv")
@@ -568,10 +594,20 @@ def write_evidence() -> None:
             log(f"evidence {name}.csv: {len(proc.stdout.splitlines())} lines")
         except Exception as exc:  # noqa: BLE001
             log(f"evidence {name}.csv: write unavailable ({type(exc).__name__}: {exc})")
-    with open(EVIDENCE_CSV, "w") as sink:
-        sink.write(
-            json.dumps({"observed": OBSERVED, "files": written}, indent=2, default=str) + "\n"
+    # The first dispatch died here, two lines before its verdict: the directory did not exist, the
+    # ``open`` raised, and the run ended with observations in the log and **no verdict line at all**
+    # (run 49707581708, ``grep -c VERDICT`` over its own log: 0). A verdict has to survive a failed
+    # export, because the export is the copy of the day -- not the reading of it.
+    try:
+        with open(EVIDENCE_CSV, "w") as sink:
+            sink.write(
+                json.dumps({"observed": OBSERVED, "files": written}, indent=2, default=str) + "\n"
+            )
+    except OSError as exc:
+        NOT_COVERED.append(
+            f"the evidence export -- {EVIDENCE_CSV} could not be written ({type(exc).__name__}: {exc})"
         )
+        return
     log(f"evidence summary at {EVIDENCE_CSV}: files={written}")
 
 
@@ -632,7 +668,13 @@ def main() -> int:
         soak_window(run_id, min(10.0, SOAK_MINUTES / 12))
     reconcile()
     flatten(run_id)
-    write_evidence()
+    try:
+        write_evidence()
+    except Exception as exc:  # noqa: BLE001
+        NOT_COVERED.append(
+            f"the evidence export -- crashed ({type(exc).__name__}: {exc}); the verdict below still "
+            "stands on this run's own readings"
+        )
     api("POST", f"/api/v1/runs/{run_id}/stop")
     return _verdict()
 
