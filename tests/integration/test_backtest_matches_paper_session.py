@@ -525,6 +525,12 @@ async def test_the_backtest_decides_one_bar_earlier_than_the_paper_run_did(
     of being smoothed away: **0 of 13** decisions were taken on the same tick, and the gap is one
     uniform bar across the whole sequence.
 
+    **About the log**: the console output of that *first* run was not kept -- it scrolled past before
+    anyone thought the failure was the finding. What is posted on the pull request is therefore an
+    **after-the-fact negative control**: the same assertion re-inserted into a copy of this committed
+    file, run once, the copy deleted. It demonstrates that the equality assertion fails and shows how,
+    and it is not a record of the moment the divergence was first seen.
+
     If a later change closes the gap this test goes red on ``diff.exact``, and the right response is
     to re-measure and replace this file's numbers — not to delete the check.
     """

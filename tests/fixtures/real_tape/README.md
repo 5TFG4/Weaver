@@ -29,9 +29,11 @@ read in the lane.
   strategy placed (all `filled`); the 14th is the closing request `fl-…` (`_CLOSE_PREFIX`,
   `src/veda/veda_service.py:48`), still `submitted` with `filled_qty = 0`.
 * `fills_20261216.csv` — the 13 venue fills. `order_id` is the Veda-internal order id
-  (`src/walle/models.py`), which the orders export does **not** carry, so these rows join to the
-  orders by side/qty/price, not by key. That is a fact about the export's column whitelist, not a
-  defect in this copy.
+  (`src/walle/models.py`), which the orders export does **not** carry, so **there is no join key between
+  these rows and the orders: only the quantity and price multisets are compared, and no per-order
+  correspondence is established.** Measured rather than assumed — `order_id` matches `client_order_id`
+  0 of 13 times and `exchange_order_id` 0 of 13 times. That is a fact about the export's column
+  whitelist, not a defect in this copy.
 
 ## What is deliberately absent
 
