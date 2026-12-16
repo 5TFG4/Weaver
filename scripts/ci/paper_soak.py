@@ -160,8 +160,13 @@ def wait_for(description: str, probe, timeout: float, interval: int = 5) -> Any:
 
 def newest_bar() -> tuple[int, str] | None:
     """(row count, newest timestamp) for the symbol we trade, from the table strategies read."""
+    # The empty case is the empty string, never a word. An earlier version coalesced it to ``'none'`` and
+    # every later comparison was string order: ``'2026-12-16 03:19:00+00' > 'none'`` is **False** (``'2'``
+    # sorts below ``'n'``), so once the placeholder was seen it stayed the newest value forever -- and run
+    # 49707581708 reported "11 of 12 passes saw no newer bar" while its own row count climbed from 0 to 69,
+    # and the resume probe after the network cut waited 300s for a comparison that could not be true.
     rows = psql(
-        "select count(*), coalesce(max(timestamp)::text,'none') from bars "
+        "select count(*), coalesce(max(timestamp)::text, '') from bars "
         f"where symbol='{SYMBOL}' and timeframe='{TIMEFRAME}'"
     )
     if not rows or "|" not in rows[0]:
@@ -269,7 +274,7 @@ def soak_window(run_id: str, minutes: float | None = None) -> None:
             )
         if passes % 10 == 1:
             log(
-                f"pass {passes}: bars={bar} newest={newest_seen or 'unread'} run={status} "
+                f"pass {passes}: bars={bar} newest={newest_seen or 'no bar yet'} run={status} "
                 f"venue_position={venue_position(snapshot)}"
             )
         time.sleep(POLL_SECONDS)
@@ -304,7 +309,18 @@ def restart_service(run_id: str) -> None:
         )
     before_orders = {o.get("client_order_id") for o in (before_raw or [])}
     before_position = venue_position(venue_snapshot())
-    dump("before restart", {"orders": len(before_orders), "venue_position": before_position})
+    # ``None`` stays ``None`` in the printed line. The guard above records the unread list as not covered,
+    # but a dump that renders "we could not read it" as 0 is the sentence a reader quotes -- run
+    # 49707581708 shows why: after the restart the service had no token, the order-list read failed, and
+    # the line that survives in the log is ``{"orders": 0, ...}``, which reads exactly like "the restart
+    # lost our orders".
+    dump(
+        "before restart",
+        {
+            "orders": len(before_orders) if before_raw is not None else "unread",
+            "venue_position": before_position,
+        },
+    )
 
     pid = None
     try:
@@ -381,7 +397,11 @@ def restart_service(run_id: str) -> None:
         )
     dump(
         "after restart",
-        {"orders": len(after_orders), "venue_position": after_position, "run": status},
+        {
+            "orders": len(after_orders) if after_raw is not None else "unread",
+            "venue_position": after_position,
+            "run": status,
+        },
     )
 
 
@@ -391,6 +411,22 @@ def restart_service(run_id: str) -> None:
 def cut_network(run_id: str) -> None:
     """Point the venue hostnames at localhost, hold, restore. The mechanism is written down because
     what it simulates is narrower than 'the network': a refused connection, not a stalled socket."""
+    # Saved before anything is touched, and put back as bytes rather than pattern-matched away. The
+    # first dispatch's restore ran ``sed`` with three expressions joined by ``|``, which is not sed
+    # syntax: it exited 1, deleted nothing, and the driver printed "remaining matching lines: 3" and
+    # then went on to wait five minutes for a bar that could not possibly arrive (run 49707581708).
+    # A restore is only a restore when the file is shown to be back. (That run also had a second reason
+    # to time out, since fixed: the resume probe compared a timestamp against the word ``'none'``; see
+    # ``newest_bar``. Do not read the timeout as proof the hosts file caused it.)
+    try:
+        with open("/etc/hosts", "rb") as handle:
+            saved_hosts = handle.read()
+    except OSError as exc:
+        NOT_COVERED.append(
+            f"the network-cut drill -- /etc/hosts could not be read before cutting ({type(exc).__name__}: "
+            f"{exc}), so it could not be put back afterwards"
+        )
+        return
     hosts_lines = "".join(f"127.0.0.1 {h}\n" for h in VENUE_HOSTS)
     write = subprocess.run(
         ["sudo", "tee", "-a", "/etc/hosts"],
@@ -410,15 +446,9 @@ def cut_network(run_id: str) -> None:
     time.sleep(CUT_SECONDS)
     # Restore before judging anything: a press that leaves the runner unable to reach the venue would
     # poison the next job in the same runner.
-    sed = subprocess.run(
-        [
-            "sudo",
-            "sed",
-            "-i",
-            "-e",
-            "|".join(f"/^127.0.0.1 {h}$/d" for h in VENUE_HOSTS),
-            "/etc/hosts",
-        ],
+    restore = subprocess.run(
+        ["sudo", "tee", "/etc/hosts"],
+        input=saved_hosts,
         capture_output=True,
         timeout=30,
         check=False,
@@ -429,9 +459,18 @@ def cut_network(run_id: str) -> None:
         text=True,
         check=False,
     )
+    left = (restored.stdout or "").strip() or "0"
     log(
-        f"/etc/hosts restored (sed exit {sed.returncode}); remaining matching lines: {restored.stdout.strip() or '0'}"
+        f"/etc/hosts restored (restore exit {restore.returncode}); remaining matching lines: {left}"
     )
+    if restore.returncode != 0 or left != "0":
+        # The claim would be indefensible in either direction: with the venue still blackholed, a stall
+        # after the cut is ours, and a recovery we happen to see is measured against a file we broke.
+        NOT_COVERED.append(
+            f"the post-cut recovery claim -- the blackhole was not fully removed (restore exit "
+            f"{restore.returncode}, {left} line(s) still matching), so any silence after the cut may be "
+            "the hosts file and not the application"
+        )
 
     # The claim we can make is small and real: the process survived, and the feed resumed afterwards.
     alive = api("GET", "/api/v1/healthz")[0] == 200
@@ -545,6 +584,15 @@ def write_evidence() -> None:
             "the evidence export -- SOAK_EVIDENCE_CSV is unset, so nothing was written out"
         )
         return
+    target_dir = os.path.dirname(EVIDENCE_CSV) or "."
+    try:
+        os.makedirs(target_dir, exist_ok=True)
+    except OSError as exc:
+        NOT_COVERED.append(
+            f"the evidence export -- {target_dir} could not be created ({type(exc).__name__}: {exc}), "
+            "so item 2's precondition (that day's bars and config still existing afterwards) is not met"
+        )
+        return
     written: list[str] = []
     for name, sql in EVIDENCE_QUERIES.items():
         target = os.path.join(os.path.dirname(EVIDENCE_CSV) or ".", f"{name}.csv")
@@ -568,10 +616,20 @@ def write_evidence() -> None:
             log(f"evidence {name}.csv: {len(proc.stdout.splitlines())} lines")
         except Exception as exc:  # noqa: BLE001
             log(f"evidence {name}.csv: write unavailable ({type(exc).__name__}: {exc})")
-    with open(EVIDENCE_CSV, "w") as sink:
-        sink.write(
-            json.dumps({"observed": OBSERVED, "files": written}, indent=2, default=str) + "\n"
+    # The first dispatch died here, two lines before its verdict: the directory did not exist, the
+    # ``open`` raised, and the run ended with observations in the log and **no verdict line at all**
+    # (run 49707581708, ``grep -c VERDICT`` over its own log: 0). A verdict has to survive a failed
+    # export, because the export is the copy of the day -- not the reading of it.
+    try:
+        with open(EVIDENCE_CSV, "w") as sink:
+            sink.write(
+                json.dumps({"observed": OBSERVED, "files": written}, indent=2, default=str) + "\n"
+            )
+    except OSError as exc:
+        NOT_COVERED.append(
+            f"the evidence export -- {EVIDENCE_CSV} could not be written ({type(exc).__name__}: {exc})"
         )
+        return
     log(f"evidence summary at {EVIDENCE_CSV}: files={written}")
 
 
@@ -629,10 +687,20 @@ def main() -> int:
     soak_window(run_id, post_restart)
     if CUT_SECONDS > 0:
         cut_network(run_id)
-        soak_window(run_id, min(10.0, SOAK_MINUTES / 12))
+        # Sampling window, not the soak: a 12-minute probe watches this for 1.0 minute, a 6-hour run for 10.
+    # That is fine for a probe and is NOT enough to support the sentence D-25 asks a 6-hour session to
+    # support. Before a 6-hour run is credited, either this window has to run its own length or the
+    # verdict line has to say how long it actually sampled.
+    soak_window(run_id, min(10.0, SOAK_MINUTES / 12))
     reconcile()
     flatten(run_id)
-    write_evidence()
+    try:
+        write_evidence()
+    except Exception as exc:  # noqa: BLE001
+        NOT_COVERED.append(
+            f"the evidence export -- crashed ({type(exc).__name__}: {exc}); the verdict below still "
+            "stands on this run's own readings"
+        )
     api("POST", f"/api/v1/runs/{run_id}/stop")
     return _verdict()
 

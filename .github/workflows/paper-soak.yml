@@ -165,6 +165,17 @@ jobs:
           echo "No lock is built for this by ruling (D-20): the account is shared, and the keeping is ours."
 
       - name: Soak, restart, cut, reconcile, flatten
+        # The restart drill re-launches uvicorn from inside the driver, and that child inherits *this*
+        # step's environment. Run 49707581708 is what happens when the two steps differ: the service
+        # came back with authentication enabled and no token configured, and everything after the
+        # restart answered "503 Authentication is enabled but SECURITY_API_TOKEN is not configured" --
+        # so the drill was observing a configuration this service is never started with, and the
+        # restart's findings (``run: error``, our order list reading 0 while the venue still held the
+        # position) belong to that phantom configuration, not to the product. Same name, same value,
+        # derived not stored: ``API_TOKEN`` is defined in this job's env above.
+        env:
+          SECURITY_API_TOKEN: ${{ env.API_TOKEN }}
+          ENVIRONMENT: development
         run: python scripts/ci/paper_soak.py
 
       # The one place in this repository where an artifact is uploaded, and the reason is narrow: the
