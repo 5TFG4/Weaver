@@ -216,3 +216,49 @@ class TestTheTimeInForceIsOneTheVenueAccepts:
         assert module.TIME_IN_FORCE in {"gtc", "ioc"}, (
             f"{module.TIME_IN_FORCE!r} is equity vocabulary; a crypto venue rejects it before the order can rest"
         )
+
+
+class TestTheWaitWaitsForTheAnswerItAsksFor:
+    """The third dispatch found this: a comparison cannot be a polling predicate.
+
+    ``wait_for`` returns whatever the probe returned, and the probes used to compare (``!= "unread"``), so the
+    first non-``unread`` answer satisfied the wait and the caller went on to test a boolean against
+    ``"present"``. Run 49694615509 gave up in 0.8s on an order the venue had accepted, and printed a venue
+    reading it had never taken.
+    """
+
+    def test_a_probe_that_answers_absent_first_is_kept_polling(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        module = _load_press(monkeypatch)
+        answers = ["absent", "absent", "present"]
+        calls: list[str] = []
+
+        def probe() -> str:
+            value = answers[min(len(calls), len(answers) - 1)]
+            calls.append(value)
+            return value
+
+        monkeypatch.setattr(module.time, "sleep", lambda _s: None)
+        assert module.wait_for_state("venue to list it", probe, "present", 60) == "present"
+        assert calls[:2] == ["absent", "absent"], "an early absent answer must not end the wait"
+
+    def test_the_answer_handed_back_is_a_state_and_never_a_boolean(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        module = _load_press(monkeypatch)
+        monkeypatch.setattr(module.time, "sleep", lambda _s: None)
+        got = module.wait_for_state("venue to answer absent", lambda: "absent", "absent", 60)
+        assert got == "absent"
+        assert isinstance(got, str) and got not in {True, False}, (
+            "a boolean handed back reads as a satisfied wait and then as any state the caller tests for"
+        )
+
+    def test_a_timeout_reports_the_last_real_state(
+        self, monkeypatch: pytest.MonkeyPatch, capsys
+    ) -> None:
+        module = _load_press(monkeypatch)
+        monkeypatch.setattr(module.time, "sleep", lambda _s: None)
+        got = module.wait_for_state("venue to list it", lambda: "unread", "present", 1)
+        assert got == "unread", "the caller must be able to tell an unread venue from an absent one"
+        assert "last answer: unread" in capsys.readouterr().out
