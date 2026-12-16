@@ -1,4 +1,12 @@
 name: Paper Soak
+# This file exists on the default branch for one mechanical reason and nothing else: GitHub will not start a
+# ``workflow_dispatch`` run for a workflow whose file is not on the default branch --
+# https://docs.github.com/en/enterprise-server@3.23/actions/how-tos/manage-workflow-runs/manually-run-a-workflow
+# ("To trigger the workflow_dispatch event, your workflow must be in the default branch"). The run itself is
+# dispatched with ``--ref dev``, so it executes dev's copy of this file and dev's ``scripts/ci/paper_soak.py`` --
+# the same mechanism the four resting-order presses already used. Nothing else moves to this branch: the
+# register rows cited below (D-25 and later) live on ``origin/dev`` until the branches are merged, so a reader
+# here who cannot find them is looking at a diverged register, not at a mistake in this file.
 
 # A forward paper session on the real venue, with a deliberate restart and a network cut inside it.
 # This is what S4 items 1 and 2 need, on the shape **recorded as `RELIABILITY_PLAN.md` D-25**: the
