@@ -199,6 +199,29 @@ def wait_for(description: str, probe, timeout: int) -> Any:
     return None
 
 
+def wait_for_state(description: str, probe, want: str, timeout: int) -> str:
+    """Poll a state probe until it answers ``want``, and hand back the *state*, never a boolean.
+
+    Why this exists: the first dispatches called ``wait_for`` with a lambda that compared --
+    ``venue_state(...) != "unread"`` -- so the probe returned ``True`` the first time the venue answered
+    anything at all, ``wait_for`` was satisfied immediately and returned that ``True``, and the code below
+    then tested ``resting_state != "present"`` against a boolean. The third dispatch (run ``49694615509``)
+    shows what that looked like: the venue had accepted our order (``exchange_order_id`` present, ``gtc``,
+    ``status: submitting``), the press gave up in 0.8 seconds -- not 60 -- and printed "the venue listed no
+    such open order", **a reading it never took**. A comparison cannot be a polling predicate: the value
+    returned has to be the answer the caller goes on to read.
+    """
+    last = "unread"
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        last = probe()
+        if last == want:
+            return last
+        time.sleep(POLL_SECONDS)
+    log(f"timed out after {timeout}s waiting for: {description} (last answer: {last})")
+    return last
+
+
 def find_order(client_order_id: str) -> dict[str, Any] | None:
     """Read our own order back. The detail route is keyed by ``id``; the list answers for both."""
     listed = api("GET", "/api/v1/orders?page_size=100")
@@ -291,6 +314,7 @@ def main() -> int:
         FAILURES.append(
             f"the place call returned HTTP {status} but the order is not in our order list"
         )
+        cleanup_our_order(client_order_id, venue_id)
         api("POST", f"/api/v1/runs/{run_id}/stop")
         return _verdict()
     dump("our order row", resting)
@@ -303,9 +327,10 @@ def main() -> int:
         api("POST", f"/api/v1/runs/{run_id}/stop")
         return _verdict()
 
-    resting_state = wait_for(
-        "the venue to answer about our order (present or absent, not silence)",
-        lambda: venue_state(client_order_id, venue_id) != "unread",
+    resting_state = wait_for_state(
+        "the venue to list our order as open",
+        lambda: venue_state(client_order_id, venue_id),
+        "present",
         60,
     )
     if resting_state != "present":
@@ -320,6 +345,9 @@ def main() -> int:
             f"the venue did not confirm our order as open within 60s ({reason}; client_order_id"
             f" {client_order_id}, exchange_order_id {venue_id}) -- nothing resting to cancel"
         )
+        # Re-read rather than assume: this branch is also reached from an unread venue, and an order we
+        # cannot see may still be resting. Cancel ours if it is there, and say which case happened.
+        cleanup_our_order(client_order_id, venue_id)
         api("POST", f"/api/v1/runs/{run_id}/stop")
         return _verdict()
     log("resting confirmed on both sides: our row is unfilled and the venue lists it as open")
@@ -332,9 +360,10 @@ def main() -> int:
 
     # ``absent`` is the only answer that lets the press claim a cancel. An unread venue holds the verdict
     # open, in those words -- neither a pass nor a failure of the cancel.
-    final_state = wait_for(
-        "the venue to answer absent (or present) after the cancel",
-        lambda: venue_state(client_order_id, venue_id) != "unread",
+    final_state = wait_for_state(
+        "the venue to stop listing our order",
+        lambda: venue_state(client_order_id, venue_id),
+        "absent",
         CANCEL_WAIT_SECONDS,
     )
     if final_state == "present":
@@ -413,6 +442,26 @@ def venue_state(client_order_id: str, venue_id: str) -> str:
     if orders is None:
         return "unread"
     return "present" if any(_matches(client_order_id, venue_id, o) for o in orders) else "absent"
+
+
+def cleanup_our_order(client_order_id: str, venue_id: str | None) -> None:
+    """Cancel the order *this* dispatch created before leaving on an early exit.
+
+    Bounded on purpose: one client_order_id, ours, through our own ``DELETE /api/v1/orders``. This is not a
+    "clean the account whenever something looks off" rule -- the account-wide flatten stays the soak's
+    closing step and the lane's own cleanup job, and D-20 refuses an interlock. It is here because of the
+    residue the bug above produced: a dispatch that abandons the flow mid-way can leave a real GTC limit
+    order resting, and whoever reads that account next would be looking at an order nobody created on purpose.
+    """
+    state = venue_state(client_order_id, venue_id)
+    if state != "present":
+        log(
+            f"cleanup: our order is not listed as open at the venue (read said {state!r}), no cancel issued"
+        )
+        return
+    status, body = api("DELETE", f"/api/v1/orders/{client_order_id}")
+    note = "" if status == 204 else f" -- {str(body)[:200]}"
+    log(f"cleanup: cancelled the order this dispatch created before exiting (HTTP {status}{note})")
 
 
 def _verdict() -> int:
