@@ -16,6 +16,7 @@ three-state rule: a failed read, and a payload missing its ``items`` key, both a
 from __future__ import annotations
 
 import importlib.util
+import subprocess
 import types
 from pathlib import Path
 
@@ -73,10 +74,10 @@ class TestReconcileRefusesAnUnreadOwnSide:
         monkeypatch.setattr(module, "our_orders", lambda: None)
         # Both position sides agree at zero, so the only open question left in reconcile is the
         # resting-order sweep -- which is exactly the one that must not be answered by silence.
-        monkeypatch.setattr(module, "our_net_position", lambda: 0.0)
+        monkeypatch.setattr(module, "our_net_position", lambda *_a: 0.0)
         monkeypatch.setattr(module, "venue_snapshot", lambda: {"positions": [], "open_orders": []})
 
-        module.reconcile()
+        module.reconcile("run-under-test")
 
         assert module.FAILURES == []
         assert any("could not be read" in line for line in module.NOT_COVERED), (
@@ -92,10 +93,10 @@ class TestReconcileRefusesAnUnreadOwnSide:
         monkeypatch.setattr(
             module, "our_orders", lambda: [{"client_order_id": "x-1", "status": "new"}]
         )
-        monkeypatch.setattr(module, "our_net_position", lambda: 0.0)
+        monkeypatch.setattr(module, "our_net_position", lambda *_a: 0.0)
         monkeypatch.setattr(module, "venue_snapshot", lambda: {"positions": [], "open_orders": []})
 
-        module.reconcile()
+        module.reconcile("run-under-test")
 
         assert any("still working at the end" in line for line in module.FAILURES)
 
@@ -347,12 +348,12 @@ class TestTheNewestBarIsNotComparedAgainstAWord:
 
         monkeypatch.setattr(module, "psql", capture)
         count, newest = module.newest_bar()
-
-        assert seen, "the driver never sent a query"
-        assert "'none'" not in seen[0], seen[0]
         # The empty case is the empty string, so every comparison downstream is timestamp against timestamp
         # or timestamp against "nothing yet" -- never against a word.
         assert (count, newest) == (0, ""), (count, newest)
+
+        assert seen, "the driver never sent a query"
+        assert "'none'" not in seen[0], seen[0]
 
     def test_the_resume_probe_is_satisfied_by_a_real_newer_bar(
         self, monkeypatch: pytest.MonkeyPatch
@@ -476,8 +477,30 @@ class TestAnEmptyFillTableIsZeroNotUnread:
             return ["0"]
 
         monkeypatch.setattr(module, "psql", capture)
-        assert module.our_net_position() == 0.0
+        assert module.our_net_position("run-under-test") == 0.0
         assert "'none'" not in seen[0], seen[0]
+
+    def test_the_sum_is_scoped_to_the_run_that_the_sentence_names(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The query used to read the whole ``fills`` table while the sentence said "this run".
+
+        Harmless only while CI hands each dispatch a clean database. On a reused one -- D-25's six-hour
+        session, a rerun, a shared store -- another run's fills become this run's position, and the flatten
+        guard judges a FAILURE on that borrowed number. The sentence and the query must describe the same
+        set; this pins the set.
+        """
+        module = _load_soak(monkeypatch)
+        seen: list[str] = []
+
+        def capture(sql: str) -> list[str]:
+            seen.append(sql)
+            return ["0"]
+
+        monkeypatch.setattr(module, "psql", capture)
+        module.our_net_position("run-under-test")
+        assert "join veda_orders" in seen[0], seen[0]
+        assert "o.run_id='run-under-test'" in seen[0], seen[0]
 
 
 class TestTheArtifactSaysWhatTheRunDid:
@@ -543,6 +566,20 @@ class TestThePostCutWindowStaysInsideTheCut:
                 "that never happened"
             )
 
+    def test_the_cut_runs_before_the_restart(self) -> None:
+        """Order is a measurement decision: after the restart there is no live run left to cut from.
+
+        ``recover()`` marks the run ERROR and ``liveness.py:78-95`` feeds only PENDING/RUNNING runs, so a cut
+        that follows the restart can never show a feed resuming -- probe 49727259122 printed exactly that
+        failure against a run that had been dead for three minutes. One dispatch, both drills measurable, in
+        this order only.
+        """
+        lines = SCRIPT.read_text(encoding="utf-8").split("\n")
+        body = lines[next(i for i, line in enumerate(lines) if line.startswith("def main(")) :]
+        cut = next(i for i, line in enumerate(body) if "cut_network(run_id)" in line)
+        restart = next(i for i, line in enumerate(body) if "restart_service(run_id)" in line)
+        assert cut < restart, "the cut must be drilled while the run is still live"
+
 
 class TestTheFlattenClaimStaysInsideThisRun:
     """The venue owes this run's flatten an answer, not an empty account.
@@ -594,3 +631,165 @@ class TestTheFlattenClaimStaysInsideThisRun:
         module = self._flatten(monkeypatch, fill_rows=None)
         assert any("unread side is not a zero" in f for f in module.NOT_COVERED), module.NOT_COVERED
         assert not module.FAILURES, module.FAILURES
+
+
+def _venue_and_books(monkeypatch: pytest.MonkeyPatch, *, fills: str | None, net: str | None):
+    """Route the mock by query shape, because fills-count and net-position ask different questions.
+
+    ``our_run_fill_count`` joins ``fills`` to ``veda_orders``; ``our_net_position`` sums a signed ``case``
+    over ``fills`` alone. Returning one number for both would make every test below pass either way -- which
+    is exactly how the falsified predicate survived its own review.
+    """
+
+    def fake_psql(sql: str) -> list[str] | None:
+        if "case when lower(f.side)" in sql:
+            return None if net is None else [net]
+        if "join veda_orders" in sql:
+            return None if fills is None else [fills]
+        return ["1"]
+
+    monkeypatch.setattr(module_psql := _load_soak(monkeypatch), "psql", fake_psql)
+    return module_psql
+
+
+class TestWhatFlattenIsActuallyHeldTo:
+    """Run 49727259122 falsified the predicate I had just shipped, and the venue quoted the reason.
+
+    The guard said "filled at least once and got no close request => failure". The run filled twice and its
+    own fills net to zero, so there was nothing to close. **What falsified the predicate is the printed set
+    of numbers, not the explanatory sentence**: ``fills=2``, ``ours_net=0.0``, ``close_requests=[]``. The
+    refusal text that came back with them -- *"this run's recorded exposure is 0, so nothing was asked of the
+    venue"* -- is **our own endpoint explaining itself** (``src/veda/veda_service.py:476``), the tested code
+    testifying for the tested code, so it is quoted as what the product said and never as independent
+    evidence. Believing a system's own account of why it is right is the family this file keeps dismantling.
+    """
+
+    def test_filling_and_being_already_flat_is_not_this_runs_failure(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        module = _venue_and_books(monkeypatch, fills="2", net="0.0")
+        module.FAILURES.clear()
+        module.NOT_COVERED.clear()
+        monkeypatch.setattr(module, "wait_for", lambda _d, probe, *_a: probe())
+        monkeypatch.setattr(
+            module,
+            "venue_snapshot",
+            lambda: {"positions": [{"symbol": "BTCUSD", "qty": "0.000995"}]},
+        )
+        monkeypatch.setattr(
+            module,
+            "api",
+            lambda *_a, **_k: (
+                200,
+                {"close_requests": [], "refused": ["BTC/USD: this run's recorded exposure is 0"]},
+            ),
+        )
+        module.flatten("run-under-test")
+        assert any("shared account" in f for f in module.NOT_COVERED), module.NOT_COVERED
+        assert not module.FAILURES, module.FAILURES
+
+    def test_holding_something_and_being_refused_is_a_failure(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        module = _venue_and_books(monkeypatch, fills="2", net="0.001")
+        module.FAILURES.clear()
+        module.NOT_COVERED.clear()
+        monkeypatch.setattr(module, "wait_for", lambda _d, probe, *_a: probe())
+        monkeypatch.setattr(
+            module,
+            "venue_snapshot",
+            lambda: {"positions": [{"symbol": "BTCUSD", "qty": "0.000995"}]},
+        )
+        monkeypatch.setattr(
+            module,
+            "api",
+            lambda *_a, **_k: (200, {"close_requests": [], "refused": ["exposure is 0"]}),
+        )
+        module.flatten("run-under-test")
+        failure = next((f for f in module.FAILURES if "must be closable" in f), None)
+        assert failure is not None, module.FAILURES
+        # The venue's own words travel with the finding, in the language it printed them.
+        assert "exposure is 0" in failure, failure
+
+
+class TestTheCutDrillNeedsALiveRun:
+    """A cut measured against a run we had already killed cannot answer "did the feed resume?".
+
+    ``liveness.py:78-95`` ingests for PENDING/RUNNING runs only. Probe 49727259122 cut the network three
+    minutes after the restart had marked the run ERROR, then reported "the feed did not resume" and "the run
+    is 'error', not running" -- two failures that were consequences of our own ordering.
+    """
+
+    def test_a_dead_run_makes_the_resume_claim_unmeasurable(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        module = _load_soak(monkeypatch)
+        module.FAILURES.clear()
+        module.NOT_COVERED.clear()
+        module.OBSERVED["bars_newest"] = "2026-01-01T00:00:00+00:00"
+        pid_file = tmp_path / "weaver.pid"
+        pid_file.write_text("1", encoding="utf-8")
+        module.PID_FILE = str(pid_file)
+        monkeypatch.setattr(module.os, "kill", lambda *_a: None)
+
+        # Every subprocess.run in the drill stands in for a clean one: the blackhole write, the restore
+        # that writes the saved file back whole, and the grep -c that verifies it. The verification's
+        # stdout is the whole point -- it must read "0" or the recovery claim is refused.
+        def fake_run(*_a, **_k):
+            return subprocess.CompletedProcess(args=[], returncode=0, stdout="0\n", stderr="")
+
+        monkeypatch.setattr(module.subprocess, "run", fake_run)
+        monkeypatch.setattr(module, "api", lambda *_a, **_k: (200, {}))
+        monkeypatch.setattr(module, "newest_bar", lambda: (71, "2026-01-01T00:00:00+00:00"))
+        monkeypatch.setattr(module, "run_state", lambda *_a, **_k: {"status": "error"})
+        monkeypatch.setattr(module, "wait_for", lambda _d, probe, *_a: probe())
+        monkeypatch.setattr(module.time, "sleep", lambda _s: None)
+
+        module.cut_network("run-under-test")
+
+        assert any("nothing here to resume" in f for f in module.NOT_COVERED), module.NOT_COVERED
+        assert not module.FAILURES, module.FAILURES
+
+
+class TestTheReconciliationIsScopedToOurWindow:
+    """A shared account's balance is not one run's ledger.
+
+    The old claim was ``sum(our fills) == venue position``, which failed in two consecutive probes over
+    ``0.0009975`` / ``0.000995`` that an earlier run had left there. What is attributable is the movement
+    inside our own window, and on a shared account only one direction of that is unambiguous.
+    """
+
+    @staticmethod
+    def _reconcile(monkeypatch: pytest.MonkeyPatch, *, start: float, now: str, ours: str):
+        module = _venue_and_books(monkeypatch, fills="2", net=ours)
+        module.FAILURES.clear()
+        module.NOT_COVERED.clear()
+        module.OBSERVED["venue_position_start"] = start
+        monkeypatch.setattr(
+            module, "venue_snapshot", lambda: {"positions": [{"symbol": "BTCUSD", "qty": now}]}
+        )
+        monkeypatch.setattr(module, "our_orders", lambda: [])
+        return module
+
+    def test_another_actors_movement_is_not_this_runs_disagreement(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        module = self._reconcile(monkeypatch, start=0.0009975, now="0.000995", ours="0.0")
+        module.reconcile("run-under-test")
+        assert any("shared" in f for f in module.NOT_COVERED), module.NOT_COVERED
+        assert not module.FAILURES, module.FAILURES
+
+    def test_our_books_holding_while_the_account_stayed_put_is_a_failure(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        module = self._reconcile(monkeypatch, start=0.0, now="0.0", ours="0.001")
+        module.reconcile("run-under-test")
+        assert any("never took" in f for f in module.FAILURES), module.FAILURES
+
+    def test_movement_that_matches_our_fills_is_the_pass(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        module = self._reconcile(monkeypatch, start=0.0, now="0.001", ours="0.001")
+        module.reconcile("run-under-test")
+        assert not module.FAILURES, module.FAILURES
+        assert not module.NOT_COVERED, module.NOT_COVERED
