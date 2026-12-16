@@ -793,3 +793,52 @@ class TestTheReconciliationIsScopedToOurWindow:
         module.reconcile("run-under-test")
         assert not module.FAILURES, module.FAILURES
         assert not module.NOT_COVERED, module.NOT_COVERED
+
+
+class TestTheVerdictSaysHowLongItWatched:
+    """A verdict line that omits its own sampling windows reads like everything was watched.
+
+    The post-cut window is ``min(10, soak_minutes/12)``: a six-hour session samples ten minutes there while
+    its main window is not capped. The driver carried a comment saying this had to be stated before a
+    six-hour run could be credited -- this is that statement, on all three verdict lines, so a FAIL verdict
+    reports its coverage as plainly as a PASS one does.
+    """
+
+    def test_all_three_verdict_lines_carry_the_window_lengths(
+        self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        module = _load_soak(monkeypatch)
+        module.OBSERVED.clear()
+        module.FAILURES.clear()
+        module.NOT_COVERED.clear()
+        module.OBSERVED.update(
+            {
+                "minutes_main": 300.0,
+                "passes_main": 300,
+                "minutes_post_cut": 10.0,
+                "passes_post_cut": 10,
+                "soak_passes_total": 310,
+            }
+        )
+
+        # Each branch in turn: a failure, only gaps, and a clean run. The state has to change between
+        # calls or all three lines come out PASS and the test proves nothing.
+        codes = []
+        module.FAILURES.append("something failed")
+        codes.append(module._verdict())
+        module.FAILURES.clear()
+        module.NOT_COVERED.append("something untested")
+        codes.append(module._verdict())
+        module.NOT_COVERED.clear()
+        codes.append(module._verdict())
+
+        assert codes == [1, 2, 0], codes
+        lines = [
+            line for line in capsys.readouterr().out.split("\n") if line.startswith("VERDICT:")
+        ]
+        assert len(lines) == 3, lines
+        for line in lines:
+            assert "main=300.0min/300 passes" in line, line
+            # The capped window has to be visible at the same ratio as the uncapped one, or a six-hour
+            # session's ten minutes of post-cut watching disappears into a sentence about the whole day.
+            assert "post_cut=10.0min/10 passes" in line, line
