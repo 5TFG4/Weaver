@@ -253,7 +253,7 @@ class TestAnUnreadOrderListNeverPrintsAsZero:
     """The restart dump rendered "we could not read it" as ``0``, and that is the line people quote.
 
     Run 49707581708: after the restart the service had no token, the order-list read failed, and the log
-    carries ``after restart = {"orders": 0, ...}`` -- which reads like "the restart lost our orders". The
+    carries ``after restart = {"in_process_orders": 0, ...}`` -- which reads like "the restart lost our orders". The
     guard appended a NOT COVERED line, but that line only prints from the verdict, and the verdict never
     ran. A three-state read has to stay three-state all the way into what it prints.
     """
@@ -295,8 +295,8 @@ class TestAnUnreadOrderListNeverPrintsAsZero:
         module.restart_service("run-under-test")
 
         printed = capsys.readouterr().out
-        assert '"orders": "unread"' in printed, printed
-        assert '"orders": 0' not in printed, printed
+        assert '"in_process_orders": "unread"' in printed, printed
+        assert '"in_process_orders": 0' not in printed, printed
 
 
 class TestTheNewestBarIsNotComparedAgainstAWord:

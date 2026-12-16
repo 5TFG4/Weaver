@@ -303,13 +303,14 @@ def feed_counts(run_id: str) -> tuple[int | None, int | None]:
     conversation: ``live.FetchWindow`` (src/events/types.py:57) is the request a strategy makes and
     ``data.WindowReady`` (src/events/types.py:81) is the answer ``handle_live_fetch_window`` appends only
     after the stored-bar read succeeds (src/glados/app.py:288 -> app.py:79 -> market_data_service.py), so
-    **A gap between the two is the shape of a swallowed feed failure** -- the one thing this driver could
-    not see in runs 49719773940 and 49727259122 (``grep -c liveness`` over the service's own log: 0 in
-    both). **It is not a counter.** Run 49727259122 printed the stored-bar exception twice with a gap of 2;
-    run 49733857767 printed it three times, also with a gap of 2 -- so this pair returns **net unanswered
-    requests**, not a number of failures, and the difference must never be quoted as one. What the two runs
-    establish together is the direction: while a gap sits in the pair, the swallowed exception is in the
-    same log. **Direction, corroborated twice; magnitude, never extrapolated.**
+    **A gap between the two is a feed failure the product did not answer; it is not a count of them, and
+    the reason is not printed.** Run 49727259122: 2 printed stored-bar exceptions, gap 2 -- that fit a
+    reading of one-per-failure. Run 49733857767: 3 printed, gap 2 -- it does not. Run 49738988391: **gap 7
+    with zero printed exceptions** (`grep -c StoredBarsUnavailable` over its log: 0), which also kills the
+    weaker claim that a gap guarantees the swallowed exception is in the same log. What survives, and no
+    more: **the pair answers "was this run fed, net"**; a gap is reported as *N windows unanswered, cause
+    not printed*, never as N failures and never as N swallowed exceptions. **The third run gets the vote,
+    as every run does.**
     """
     counts: list[int | None] = []
     for event_type in ("live.FetchWindow", "data.WindowReady"):
@@ -434,12 +435,15 @@ def restart_service(run_id: str) -> None:
     # ``None`` stays ``None`` in the printed line. The guard above records the unread list as not covered,
     # but a dump that renders "we could not read it" as 0 is the sentence a reader quotes -- run
     # 49707581708 shows why: after the restart the service had no token, the order-list read failed, and
-    # the line that survives in the log is ``{"orders": 0, ...}``, which reads exactly like "the restart
+    # the line that survives in the log is ``{"in_process_orders": 0, ...}``, which reads exactly like "the restart
     # lost our orders".
     dump(
         "before restart",
         {
-            "orders": len(before_orders) if before_raw is not None else "unread",
+            # ``in_process_orders``, not ``orders``: with no run_id the route answers from the order manager
+            # held in this process (``veda_service.py:284-289``), so a restart empties the list while every row
+            # stays in the database. Run 49738988391 printed 13 -> 0 across the drill and exported 14 rows.
+            "in_process_orders": len(before_orders) if before_raw is not None else "unread",
             "venue_position": before_position,
         },
     )
@@ -538,7 +542,7 @@ def restart_service(run_id: str) -> None:
     dump(
         "after restart",
         {
-            "orders": len(after_orders) if after_raw is not None else "unread",
+            "in_process_orders": len(after_orders) if after_raw is not None else "unread",
             "venue_position": after_position,
             "run": status,
         },
