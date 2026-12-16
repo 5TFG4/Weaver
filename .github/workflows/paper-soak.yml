@@ -7,11 +7,13 @@ name: Paper Soak
 # ruling is cited, not restated here: D-25 carries what the owner actually asked and which option he
 # took, so this file does not have to claim a preference on his behalf to justify itself.
 #
-# **It is a six-hour forward session, not a calendar day.** GitHub's ceiling on one job is 360
-# minutes, and the numbers below leave slack under it rather than pretending the ceiling is not
-# there. Going past six hours means chaining dispatches, which is new machinery nobody has approved;
-# the driver prints what it actually covered, and the verdict line says "forward session", never
-# "the day".
+# **It is a forward session measured in hours, not a calendar day** -- this file's own budget below caps
+# ``soak_minutes`` at 270 to keep >= 30 minutes of slack under GitHub's 360-minute ceiling on one job,
+# and the earlier wording here ("a six-hour forward session") ran ahead of that arithmetic. Same family
+# as the "~90 minutes of slack" that was corrected to ~61: a file's self-description drifting past its
+# own numbers. GitHub's ceiling is 360 minutes; going past it means chaining dispatches, which is new
+# machinery nobody has approved; the driver prints what it actually covered, and the verdict line says
+# "forward session", never "the day".
 #
 # The budget, so the input can be chosen by arithmetic instead of by hope: soak_minutes=M costs
 #   M + min(10, M/12) post-cut + min(20, M/6) post-restart + ~29 fixed

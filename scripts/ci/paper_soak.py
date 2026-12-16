@@ -303,9 +303,13 @@ def feed_counts(run_id: str) -> tuple[int | None, int | None]:
     conversation: ``live.FetchWindow`` (src/events/types.py:57) is the request a strategy makes and
     ``data.WindowReady`` (src/events/types.py:81) is the answer ``handle_live_fetch_window`` appends only
     after the stored-bar read succeeds (src/glados/app.py:288 -> app.py:79 -> market_data_service.py), so
-    **requests above answers is the shape of a swallowed feed failure** -- which is the one thing this
-    driver could not see in runs 49719773940 and 49727259122 (``grep -c liveness`` over the service's own
-    log: 0 in both).
+    **A gap between the two is the shape of a swallowed feed failure** -- the one thing this driver could
+    not see in runs 49719773940 and 49727259122 (``grep -c liveness`` over the service's own log: 0 in
+    both). **It is not a counter.** Run 49727259122 printed the stored-bar exception twice with a gap of 2;
+    run 49733857767 printed it three times, also with a gap of 2 -- so this pair returns **net unanswered
+    requests**, not a number of failures, and the difference must never be quoted as one. What the two runs
+    establish together is the direction: while a gap sits in the pair, the swallowed exception is in the
+    same log. **Direction, corroborated twice; magnitude, never extrapolated.**
     """
     counts: list[int | None] = []
     for event_type in ("live.FetchWindow", "data.WindowReady"):
