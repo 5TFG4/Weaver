@@ -515,6 +515,18 @@ class TestThePostCutWindowStaysInsideTheCut:
     the calls lost their indentation and became unconditional -- and neither ``ruff format`` nor ``ruff
     check`` nor the unit suite can see it: dedented comments are valid Python. This is the cheapest test
     that can, and it exists because the defect shipped to ``dev`` in ``289c0cb``.
+
+    What this guard does NOT hold. It pins one literal line (``if CUT_SECONDS > 0:``) and two needles
+    (``cut_network(run_id)``, ``label="post_cut"``), so renaming or extracting either call into a helper
+    turns it red for a reason that is not a defect -- whoever makes that change updates it on purpose, not
+    by deleting it. And it sees this block only: a call dedented out of any other ``if`` is the same family
+    and invisible here. The general protection is the habit -- after inserting a comment, read the block
+    again -- and one generalised check would be a linter, which was weighed and refused.
+
+    Scope, so nobody over-reads it: only the post-cut sampling window jumped out of the guard.
+    ``reconcile()`` and ``flatten()`` sit outside the ``if`` on purpose and always ran. And both probes ran
+    with ``cut_seconds=90``, so the guard was true and the window ran where it belonged -- **the defect was
+    real and no reading from either run was affected by it.**
     """
 
     def test_the_sampling_calls_are_indented_under_the_cut_guard(self) -> None:
