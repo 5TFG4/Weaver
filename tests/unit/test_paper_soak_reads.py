@@ -367,3 +367,230 @@ class TestTheNewestBarIsNotComparedAgainstAWord:
         assert resumed, (
             "a newer bar must satisfy the probe; against the old sentinel it never could"
         )
+
+
+class TestTheRestartContractComesFromTheCode:
+    """What a restart owes is written in ``recover()``, not in a paraphrase of the plan.
+
+    ``run_manager.py:877-888`` marks a run that was running in the previous process ERROR ("unclean
+    shutdown -- cannot resume execution context"), and ``:913-918`` appends ``run.Error`` as it does. Run
+    49719773940 failed three checks because our driver demanded the opposite ("recovery did not bring it
+    back (plan F-11 claims running/pending runs are reloaded)") -- F-11 is about completed runs 404ing. The
+    product kept its own contract; we had invented a different one.
+    """
+
+    @staticmethod
+    def _restart(
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Path,
+        status: str,
+        outbox_rows: list[str] | None,
+    ):
+        module = _load_soak(monkeypatch)
+        module.NOT_COVERED.clear()
+        module.FAILURES.clear()
+        module.MUST_NOT_RUN_AFTER_RESTART = False
+        monkeypatch.setattr(module, "our_orders", lambda: [])
+        monkeypatch.setattr(module, "venue_snapshot", lambda: {"positions": []})
+        monkeypatch.setattr(module.subprocess, "Popen", lambda *_a, **_k: None)
+        monkeypatch.setattr(module, "wait_for", lambda _desc, probe, *_a: probe())
+        monkeypatch.setattr(module, "run_state", lambda *_a, **_k: {"status": status})
+
+        def fake_psql(sql: str) -> list[str] | None:
+            return outbox_rows if "outbox" in sql else ["1"]
+
+        monkeypatch.setattr(module, "psql", fake_psql)
+
+        # The drill asks two questions of /healthz in order: did it go quiet after SIGTERM, then did it
+        # come back. A fake that answers 200 to both stops the drill at the first one, which is how this
+        # test briefly "proved" the restart segment had no failures -- it never reached the segment.
+        healthz = {"calls": 0}
+
+        def fake_api(method: str, path: str, *_a: object, **_k: object):
+            if path.endswith("/healthz"):
+                healthz["calls"] += 1
+                if healthz["calls"] == 1:
+                    return 502, {}  # down: the SIGTERM took
+                return 200, {"status": "ok"}
+            return 503, {}
+
+        monkeypatch.setattr(module, "api", fake_api)
+        pid_file = tmp_path / "weaver.pid"
+        pid_file.write_text("1", encoding="utf-8")
+        module.PID_FILE = str(pid_file)
+        monkeypatch.setattr(module.os, "kill", lambda *_a: None)
+        monkeypatch.setattr(module.time, "sleep", lambda _s: None)
+        module.restart_service("run-under-test")
+        return module
+
+    def test_error_is_the_promised_reading_not_a_failure(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        module = self._restart(monkeypatch, tmp_path, status="error", outbox_rows=["1"])
+        assert module.MUST_NOT_RUN_AFTER_RESTART, "later windows must know the contract changed"
+        assert not [f for f in module.FAILURES if "restart" in f.lower()], module.FAILURES
+
+    def test_a_status_change_with_no_event_is_a_failure(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        module = self._restart(monkeypatch, tmp_path, status="error", outbox_rows=["0"])
+        assert any("run.Error event" in f for f in module.FAILURES), module.FAILURES
+
+    def test_an_unread_outbox_refuses_the_claim_instead_of_answering_no(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        module = self._restart(monkeypatch, tmp_path, status="error", outbox_rows=None)
+        assert any("'not silent' claim" in f for f in module.NOT_COVERED), module.NOT_COVERED
+        assert not any("run.Error event" in f for f in module.FAILURES), module.FAILURES
+
+    def test_reading_running_again_breaks_the_contract(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        module = self._restart(monkeypatch, tmp_path, status="pending", outbox_rows=["1"])
+        assert any("recovery marks a run" in f for f in module.FAILURES), module.FAILURES
+
+        module.FAILURES.clear()
+        module.NOT_COVERED.clear()
+        module.MUST_NOT_RUN_AFTER_RESTART = True
+        monkeypatch.setattr(module, "newest_bar", lambda: (1, "2026-01-01T00:00:00+00:00"))
+        monkeypatch.setattr(module, "run_state", lambda *_a, **_k: {"status": "running"})
+        monkeypatch.setattr(module.time, "sleep", lambda _s: None)
+        module.soak_window("run-under-test", 0.0002, label="post_restart")
+        assert any("run_manager.py:877-888" in f for f in module.FAILURES), module.FAILURES
+
+
+class TestAnEmptyFillTableIsZeroNotUnread:
+    """The same placeholder word, the opposite fix: an empty sum *is* zero.
+
+    ``our_net_position`` coalesced to ``'none'``, ``float`` raised, and the function returned ``None`` --
+    so run 49719773940's ``ours_net: null`` was our own word, and the reconciliation refused a comparison
+    it had already made unreadable. The timestamp case needed "nothing yet"; this one needed ``'0'``.
+    """
+
+    def test_the_query_sends_zero_not_a_word(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        module = _load_soak(monkeypatch)
+        seen: list[str] = []
+
+        def capture(sql: str) -> list[str]:
+            seen.append(sql)
+            return ["0"]
+
+        monkeypatch.setattr(module, "psql", capture)
+        assert module.our_net_position() == 0.0
+        assert "'none'" not in seen[0], seen[0]
+
+
+class TestTheArtifactSaysWhatTheRunDid:
+    """The summary used to carry only the last window's numbers.
+
+    Run 49719773940's log shows three windows (12 + 2 + 1 minutes, 15 passes) and its downloaded artifact
+    said ``soak_passes: 1``. The artifact is what gets quoted.
+    """
+
+    def test_each_window_keeps_its_own_numbers_and_the_total(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        module = _load_soak(monkeypatch)
+        module.OBSERVED.clear()
+        monkeypatch.setattr(module, "newest_bar", lambda: (7, "2026-01-01T00:00:00+00:00"))
+        monkeypatch.setattr(module, "run_state", lambda *_a, **_k: {"status": "running"})
+        monkeypatch.setattr(module, "venue_snapshot", lambda: {"positions": []})
+        monkeypatch.setattr(module.time, "sleep", lambda _s: None)
+
+        module.soak_window("run-x", 0.0002, label="main")
+        module.soak_window("run-x", 0.0002, label="post_cut")
+
+        assert module.OBSERVED["passes_main"] >= 1
+        assert module.OBSERVED["passes_post_cut"] >= 1
+        assert (
+            module.OBSERVED["soak_passes_total"]
+            == module.OBSERVED["passes_main"] + module.OBSERVED["passes_post_cut"]
+        ), module.OBSERVED
+
+
+class TestThePostCutWindowStaysInsideTheCut:
+    """A comment I inserted to explain a number silently moved the code out of its own ``if``.
+
+    The lines that sample after the cut belong to ``if CUT_SECONDS > 0:``. When the explanation was added,
+    the calls lost their indentation and became unconditional -- and neither ``ruff format`` nor ``ruff
+    check`` nor the unit suite can see it: dedented comments are valid Python. This is the cheapest test
+    that can, and it exists because the defect shipped to ``dev`` in ``289c0cb``.
+
+    What this guard does NOT hold. It pins one literal line (``if CUT_SECONDS > 0:``) and two needles
+    (``cut_network(run_id)``, ``label="post_cut"``), so renaming or extracting either call into a helper
+    turns it red for a reason that is not a defect -- whoever makes that change updates it on purpose, not
+    by deleting it. And it sees this block only: a call dedented out of any other ``if`` is the same family
+    and invisible here. The general protection is the habit -- after inserting a comment, read the block
+    again -- and one generalised check would be a linter, which was weighed and refused.
+
+    Scope, so nobody over-reads it: only the post-cut sampling window jumped out of the guard.
+    ``reconcile()`` and ``flatten()`` sit outside the ``if`` on purpose and always ran. And both probes ran
+    with ``cut_seconds=90``, so the guard was true and the window ran where it belonged -- **the defect was
+    real and no reading from either run was affected by it.**
+    """
+
+    def test_the_sampling_calls_are_indented_under_the_cut_guard(self) -> None:
+        lines = SCRIPT.read_text(encoding="utf-8").split("\n")
+        guard = next(i for i, line in enumerate(lines) if line.strip() == "if CUT_SECONDS > 0:")
+        for needle in ("cut_network(run_id)", 'label="post_cut"'):
+            call = next(
+                (i for i, line in enumerate(lines[guard + 1 :], guard + 1) if needle in line),
+                None,
+            )
+            assert call is not None, f"{needle} is gone from main()"
+            assert lines[call].startswith("        "), (
+                f"{needle} sits outside the cut guard -- with cut_seconds=0 it would sample after a cut "
+                "that never happened"
+            )
+
+
+class TestTheFlattenClaimStaysInsideThisRun:
+    """The venue owes this run's flatten an answer, not an empty account.
+
+    Run 49719773940 filled nothing (``close_requests: []``) and still failed with "the venue still shows a
+    position 180s after our flatten" -- the 0.0009975 belonged to the earlier probe on the same disposable
+    account. That FAILURE accused this run of a debt it never took on. What it *can* be held to: if it
+    filled and its own flatten offered no close request, that is this run's own failure to be closable.
+    """
+
+    @staticmethod
+    def _flatten(monkeypatch: pytest.MonkeyPatch, fill_rows: list[str] | None):
+        module = _load_soak(monkeypatch)
+        module.NOT_COVERED.clear()
+        module.FAILURES.clear()
+        monkeypatch.setattr(module, "wait_for", lambda _d, probe, *_a: probe())
+        monkeypatch.setattr(
+            module,
+            "venue_snapshot",
+            lambda: {"positions": [{"symbol": "BTCUSD", "qty": "0.0009975"}]},
+        )
+        monkeypatch.setattr(
+            module, "api", lambda *_a, **_k: (200, {"close_requests": [], "refused": []})
+        )
+
+        def fake_psql(sql: str) -> list[str] | None:
+            return fill_rows if "fills" in sql else ["1"]
+
+        monkeypatch.setattr(module, "psql", fake_psql)
+        module.flatten("run-under-test")
+        return module
+
+    def test_another_runs_position_is_recorded_as_not_covered(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        module = self._flatten(monkeypatch, fill_rows=["0"])
+        assert any("shared account" in f for f in module.NOT_COVERED), module.NOT_COVERED
+        assert not module.FAILURES, module.FAILURES
+
+    def test_filling_and_being_offered_nothing_to_close_is_a_failure(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        module = self._flatten(monkeypatch, fill_rows=["2"])
+        assert any("must be closable" in f for f in module.FAILURES), module.FAILURES
+
+    def test_an_unread_fill_count_refuses_the_verdict(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        module = self._flatten(monkeypatch, fill_rows=None)
+        assert any("unread side is not a zero" in f for f in module.NOT_COVERED), module.NOT_COVERED
+        assert not module.FAILURES, module.FAILURES

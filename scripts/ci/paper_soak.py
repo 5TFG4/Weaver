@@ -78,6 +78,11 @@ FAILURES: list[str] = []
 NOT_COVERED: list[str] = []
 OBSERVED: dict[str, Any] = {}
 
+# Set by the restart drill. ``recover()`` marks a run that was running in the previous process as ERROR
+# (run_manager.py:877-888), so from that point on a 'running' reading for this run is the product breaking
+# its own contract, not a recovery success.
+MUST_NOT_RUN_AFTER_RESTART = False
+
 
 def log(message: str) -> None:
     print(f"[paper-soak] {message}", flush=True)
@@ -226,9 +231,16 @@ def our_net_position() -> float | None:
 
     The column names were read off the schema rather than guessed: ``fills`` carries its own ``side``
     and calls the size ``quantity`` (``qty``/``ts`` do not exist on it), so no join is needed.
+
+    Coalesced to ``'0'``, not to a word. The same placeholder used to sit in this query and in
+    ``newest_bar``, and the two needed the opposite fix: an empty *timestamp* case really is "nothing yet"
+    and must not compare as a number, while an empty *fills* table is arithmetically zero. With ``'none'``
+    here, ``float()`` raised, this returned ``None``, and the reconciliation refused to compare against a
+    "read failure" we had invented -- run 49719773940 printed ``ours_net: null`` for no fills at all, so
+    that comparison was never measured.
     """
     rows = psql(
-        "select coalesce(sum(case when lower(side)='buy' then quantity else -quantity end)::text,'none') from fills"
+        "select coalesce(sum(case when lower(side)='buy' then quantity else -quantity end)::text,'0') from fills"
     )
     if not rows:
         return None
@@ -238,19 +250,87 @@ def our_net_position() -> float | None:
         return None
 
 
+def error_event_recorded(run_id: str) -> bool | None:
+    """Did recovery leave a trace? ``None`` means we could not read, which is not the same as "no".
+
+    Read off the schema, not guessed: events live in the ``outbox`` table with columns
+    ``id, type, payload (JSONB), created_at`` (src/walle/models.py:34-44, migration
+    20260130_0000_001_initial:27-38), and ``run_id`` is inside the payload -- the envelope is stored whole,
+    there is no ``run_id`` column to select. The type string is ``run.Error``
+    (src/events/types.py:113), appended by ``recover()`` itself (run_manager.py:913-918).
+    """
+    rows = psql(
+        f"select count(*) from outbox where type='run.Error' and payload->>'run_id' = '{run_id}'"
+    )
+    if not rows:
+        return None
+    try:
+        return int(rows[0]) > 0
+    except ValueError:
+        return None
+
+
+def our_run_fill_count(run_id: str) -> int | None:
+    """How many fills belong to this run. ``None`` when the read failed.
+
+    The join key was read off the schema rather than guessed: ``fills.order_id`` is the Veda internal
+    order id -- "not client_order_id shown in northbound API responses" (src/walle/models.py:245-247) --
+    and that is ``veda_orders.id``, the primary key of the order table named ``veda_orders``
+    (src/walle/models.py:120-124). Joining fills to ``orders`` would be joining to a table that does
+    not exist, and the export queries below read ``veda_orders`` for the same reason.
+    """
+    rows = psql(
+        f"select count(*) from fills f join veda_orders o on o.id = f.order_id where o.run_id='{run_id}'"
+    )
+    if not rows:
+        return None
+    try:
+        return int(rows[0])
+    except ValueError:
+        return None
+
+
+def feed_counts(run_id: str) -> tuple[int | None, int | None]:
+    """How many windows this run asked for, and how many it was answered with. Two numbers, never a bool.
+
+    A boolean here would turn "was the strategy fed?" back into a belief. The pair is the product's own
+    conversation: ``live.FetchWindow`` (src/events/types.py:57) is the request a strategy makes and
+    ``data.WindowReady`` (src/events/types.py:81) is the answer ``handle_live_fetch_window`` appends only
+    after the stored-bar read succeeds (src/glados/app.py:288 -> app.py:79 -> market_data_service.py), so
+    **requests above answers is the shape of a swallowed feed failure** -- which is the one thing this
+    driver could not see in run 49719773940 (``grep -c liveness`` over the service's own log: 0).
+    """
+    counts: list[int | None] = []
+    for event_type in ("live.FetchWindow", "data.WindowReady"):
+        rows = psql(
+            "select count(*) from outbox where type='"
+            + event_type
+            + f"' and payload->>'run_id' = '{run_id}'"
+        )
+        if not rows:
+            counts.append(None)
+            continue
+        try:
+            counts.append(int(rows[0]))
+        except ValueError:
+            counts.append(None)
+    return counts[0], counts[1]
+
+
 # ------------------------------------------------------------------ segment: soak -------------
 
 
-def soak_window(run_id: str, minutes: float | None = None) -> None:
+def soak_window(run_id: str, minutes: float | None = None, label: str = "main") -> None:
     """Keep the run trading for SOAK_MINUTES, watching the one thing the soak is for: does it keep
     being fed, and does it keep its own state. A soak that silently stopped trading and still
     finished green is the failure mode this whole file exists to prevent."""
     window = SOAK_MINUTES if minutes is None else minutes
-    log(f"soaking {window} minutes, polling every {POLL_SECONDS}s")
+    log(f"[{label}] soaking {window} minutes, polling every {POLL_SECONDS}s")
     deadline = time.monotonic() + window * 60
     passes = 0
     stale_passes = 0
     newest_seen = ""
+    saw_running_after_restart = False
     while time.monotonic() < deadline:
         bar = newest_bar()
         state = run_state(run_id)
@@ -265,33 +345,56 @@ def soak_window(run_id: str, minutes: float | None = None) -> None:
             newest_seen = max(newest_seen, newest)
             OBSERVED["bars_rows"] = count
             OBSERVED["bars_newest"] = newest_seen
+            OBSERVED[f"bars_rows_{label}"] = count
+            OBSERVED[f"bars_newest_{label}"] = newest_seen
         status = (state or {}).get("status")
-        if status != "running":
-            FAILURES.append(f"pass {passes}: the run is no longer running (status {status!r})")
+        if MUST_NOT_RUN_AFTER_RESTART:
+            # After the deliberate restart the product's own contract is ERROR, not running
+            # (run_manager.py:877-888), so an ``error`` reading here is the promise being kept. What would
+            # break the contract is the run reading ``running`` again -- reported once, at the end of the
+            # window, so a whole window of it does not bury the other findings in duplicates.
+            if status == "running":
+                saw_running_after_restart = True
+        elif status != "running":
+            FAILURES.append(
+                f"[{label}] pass {passes}: the run is no longer running (status {status!r})"
+            )
         if snapshot is None:
             NOT_COVERED.append(
-                f"pass {passes}: the venue's books could not be read (see the line above)"
+                f"[{label}] pass {passes}: the venue's books could not be read (see the line above)"
             )
         if passes % 10 == 1:
             log(
-                f"pass {passes}: bars={bar} newest={newest_seen or 'no bar yet'} run={status} "
+                f"[{label}] pass {passes}: bars={bar} newest={newest_seen or 'no bar yet'} run={status} "
                 f"venue_position={venue_position(snapshot)}"
             )
         time.sleep(POLL_SECONDS)
-    OBSERVED["soak_passes"] = passes
+    # Named per window, and a running total beside it. The summary artifact used to carry only the last
+    # window's numbers, so the file that gets downloaded to recompute the day said ``soak_passes: 1``
+    # while the log showed three windows and 15 passes (run 49719773940). The artifact is quoted more
+    # often than the log is, so it must not be able to say less than the run did.
+    OBSERVED[f"passes_{label}"] = passes
+    OBSERVED[f"stale_passes_{label}"] = stale_passes
+    OBSERVED["soak_passes_total"] = OBSERVED.get("soak_passes_total", 0) + passes
+    OBSERVED["soak_stale_passes_total"] = OBSERVED.get("soak_stale_passes_total", 0) + stale_passes
     if passes == 0:
         FAILURES.append("the soak window ran zero passes, so nothing was observed")
     if stale_passes == passes and passes > 0:
         # The service's own refresh never produced a newer bar for the whole window: this is not a
         # soak of a trading system, whatever else happened.
         FAILURES.append(
-            f"the newest bar never advanced across {passes} passes -- the soak never traded forward"
+            f"[{label}] the newest bar never advanced across {passes} passes -- the soak never traded forward"
         )
     elif stale_passes:
         log(
-            f"{stale_passes} of {passes} passes saw no newer bar; that is counted, not averaged away"
+            f"[{label}] {stale_passes} of {passes} passes saw no newer bar; that is counted, not averaged away"
         )
-    OBSERVED["soak_stale_passes"] = stale_passes
+    if MUST_NOT_RUN_AFTER_RESTART and saw_running_after_restart:
+        FAILURES.append(
+            f"a run recovery had marked ERROR read 'running' again in the {label} window -- recovery's "
+            "contract is that a run from the previous process does not resume "
+            "(run_manager.py:877-888)"
+        )
 
 
 # ------------------------------------------------------------------ segment: restart ----------
@@ -299,9 +402,16 @@ def soak_window(run_id: str, minutes: float | None = None) -> None:
 
 def restart_service(run_id: str) -> None:
     """Kill it, wait for silence, start it again the way the workflow did, then ask the recovery
-    question. F-11 in the plan is the standing claim under test: ``recover()`` reloads only runs in
-    ``running``/``pending``, so a paper run is expected to come back -- and a restart that quietly
-    orphaned it is what a forward soak can show and a unit test cannot."""
+    question, asked against the code rather than against a paraphrase of the plan.
+
+    The contract is ``recover()`` as written: a run that was ``running`` in the previous process is
+    **marked ERROR** ("unclean shutdown -- cannot resume execution context") and pending runs are loaded
+    as-is (run_manager.py:877-888), and marking it emits ``run.Error`` (run_manager.py:913-918). So this
+    drill expects three things and measures all three: the run reads ``error``, an error event exists for
+    it, and it never reads ``running`` again. "Recovery should bring the run back" was **our** invention --
+    run 49719773940 failed three checks on that invented contract while the product kept its own."""
+    global MUST_NOT_RUN_AFTER_RESTART
+
     before_raw = our_orders()
     if before_raw is None:
         NOT_COVERED.append(
@@ -363,10 +473,25 @@ def restart_service(run_id: str) -> None:
 
     state = wait_for("the run to be readable again", lambda: run_state(run_id), 60)
     status = (state or {}).get("status")
-    if status != "running":
+    MUST_NOT_RUN_AFTER_RESTART = True
+    if status != "error":
         FAILURES.append(
-            f"after the deliberate restart the run is {status!r}, not running -- recovery did not bring "
-            "it back (plan F-11 claims running/pending runs are reloaded)"
+            f"after the deliberate restart the run reads {status!r}, but recovery marks a run that was "
+            "running in the previous process ERROR (run_manager.py:877-888) -- either it resumed (not "
+            "offered), or it was not recovered at all"
+        )
+    # "not silently" is a claim with a measurement in it: recovery's own path appends the event, so a
+    # status change nobody can find in the log is a failure, not a detail.
+    recorded = error_event_recorded(run_id)
+    if recorded is None:
+        NOT_COVERED.append(
+            "the restart drill's 'not silent' claim -- the outbox could not be read, so whether "
+            "recovery recorded the transition is unknown, not satisfied"
+        )
+    elif not recorded:
+        FAILURES.append(
+            "recovery changed this run's status but left no run.Error event in the outbox -- the "
+            "transition is silent, which is the thing the drill exists to catch"
         )
     after_raw = our_orders()
     if after_raw is None:
@@ -553,11 +678,35 @@ def flatten(run_id: str) -> None:
     cleared = wait_for(
         "the venue to show no position", lambda: venue_position(venue_snapshot()) == 0.0, 180
     )
-    if not cleared:
-        FAILURES.append("the venue still shows a position 180s after our flatten")
-    else:
-        log("venue position is flat after our flatten")
     dump("final venue snapshot", venue_snapshot())
+    if cleared:
+        log("venue position is flat after our flatten")
+        return
+    # "The venue is flat now" is not this run's sentence to say on an account it shares. Its own
+    # obligations are two numbers it can actually see: what it filled, and what its own flatten offered to
+    # close. Anything else still sitting at the venue belongs to another run -- run 49719773940 filled
+    # nothing (``close_requests: []``) while the 0.0009975 on the books had been left by the earlier probe,
+    # so the old FAILURE accused this run of a debt it never took on.
+    fills = our_run_fill_count(run_id)
+    closes = (body or {}).get("close_requests") if isinstance(body, dict) else None
+    if fills is None or closes is None:
+        NOT_COVERED.append(
+            f"whether this run's own flatten finished -- fills read {fills!r} and the flatten's "
+            f"close_requests read {closes!r}; an unread side is not a zero"
+        )
+    elif fills and closes == []:
+        FAILURES.append(
+            f"this run filled {fills} time(s) and its own flatten returned no close request at all "
+            f"(venue still: {venue_position(venue_snapshot())!r}) -- a run that holds must be closable"
+        )
+    else:
+        NOT_COVERED.append(
+            f"the venue's own flatness after our flatten -- it still shows "
+            f"{venue_position(venue_snapshot())!r} for {SYMBOL} while this run filled {fills} and its "
+            f"flatten asked for {closes!r}; this is a shared account, and another run's position is not "
+            "this run's debt (CRED: the next lane run's own cleanup is the expected way it closes -- "
+            "expectation, not measurement)"
+        )
 
 
 # ------------------------------------------------------------------ segment: evidence ----------
@@ -571,7 +720,13 @@ EVIDENCE_QUERIES = {
     "runs": "select id, strategy_id, mode, status, config, error, created_at, started_at, stopped_at from runs order by created_at",
     "orders": "select client_order_id, exchange_order_id, run_id, symbol, side, order_type, qty, limit_price, status, filled_qty, filled_avg_price, submitted_at, filled_at, cancelled_at, reject_reason from veda_orders order by created_at",
     "fills": "select order_id, symbol, side, quantity, price, filled_at, exchange_fill_id from fills order by filled_at",
+    "events": "select id, type, created_at, payload->>'run_id' as run_id, payload->>'symbol' as symbol "
+    "from outbox order by id",
     "bars": f"select symbol, timeframe, timestamp, open, high, low, close, volume from bars where timeframe='{TIMEFRAME}' order by timestamp",
+    # The day's own conversation, row by row: was a window asked for, and was it answered. Whitelisted like
+    # the rest -- id, type, time, and the two payload keys we can name because the envelope is stored whole
+    # in ``payload`` (src/walle/models.py:34-44; there is no run_id column to select). No payload bodies:
+    # bars and order payloads are large, and the point of this file is the shape of the exchange.
 }
 
 
@@ -680,19 +835,29 @@ def main() -> int:
         print("VERDICT: NOT COVERED -- the run never reached a trading state")
         return 2
 
-    soak_window(run_id)
+    soak_window(run_id, label="main")
     restart_service(run_id)
     post_restart = min(20.0, SOAK_MINUTES / 6)
     log(f"post-restart observation window: {post_restart} minutes")
-    soak_window(run_id, post_restart)
+    soak_window(run_id, post_restart, label="post_restart")
     if CUT_SECONDS > 0:
         cut_network(run_id)
         # Sampling window, not the soak: a 12-minute probe watches this for 1.0 minute, a 6-hour run for 10.
-    # That is fine for a probe and is NOT enough to support the sentence D-25 asks a 6-hour session to
-    # support. Before a 6-hour run is credited, either this window has to run its own length or the
-    # verdict line has to say how long it actually sampled.
-    soak_window(run_id, min(10.0, SOAK_MINUTES / 12))
+        # That is fine for a probe and is NOT enough to support the sentence D-25 asks a 6-hour session to
+        # support. Before a 6-hour run is credited, either this window has to run its own length or the
+        # verdict line has to say how long it actually sampled.
+        soak_window(run_id, min(10.0, SOAK_MINUTES / 12), label="post_cut")
     reconcile()
+    requested, answered = feed_counts(run_id)
+    OBSERVED["feed_windows_requested"] = requested
+    OBSERVED["feed_windows_answered"] = answered
+    if requested is None or answered is None:
+        NOT_COVERED.append(
+            f"whether the strategy was fed -- the outbox read returned requested={requested!r}, "
+            f"answered={answered!r}, and the service's own log says nothing about this path"
+        )
+    else:
+        log(f"feed windows for this run: requested={requested}, answered={answered}")
     flatten(run_id)
     try:
         write_evidence()
@@ -718,7 +883,7 @@ def _verdict() -> int:
         print(f"VERDICT: NOT COVERED -- {len(NOT_COVERED)} path(s) untested, 0 real failures")
         return 2
     print(
-        f"VERDICT: PASS -- {OBSERVED.get('soak_passes')} passes of a forward paper session, a deliberate "
+        f"VERDICT: PASS -- {OBSERVED.get('soak_passes_total')} passes of a forward paper session, a deliberate "
         "restart and a network cut survived, and the venue agreed with our books before the flatten"
     )
     return 0
