@@ -332,6 +332,12 @@ class TestTheNewestBarIsNotComparedAgainstAWord:
     def test_the_sql_it_sends_has_no_sortable_placeholder(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
+        # What this guard does NOT hold: swap ``'none'`` for another word -- ``'zzz'``, ``'unread'`` -- and
+        # it stays green. It pins the one property the defect violated (the empty case must not be a word
+        # that sorts among timestamps), which is as far as a stubbed-``psql`` test can reach: feeding back
+        # the historical row ``0|none`` passes on the old code and the new one alike, because ``newest_bar``
+        # only splits on the pipe. The generalising check is in the next probe's own log: the line "N of M
+        # passes saw no newer bar" must not appear while the row count is climbing.
         module = _load_soak(monkeypatch)
         seen: list[str] = []
 
@@ -344,6 +350,8 @@ class TestTheNewestBarIsNotComparedAgainstAWord:
 
         assert seen, "the driver never sent a query"
         assert "'none'" not in seen[0], seen[0]
+        # The empty case is the empty string, so every comparison downstream is timestamp against timestamp
+        # or timestamp against "nothing yet" -- never against a word.
         assert (count, newest) == (0, ""), (count, newest)
 
     def test_the_resume_probe_is_satisfied_by_a_real_newer_bar(

@@ -34,7 +34,7 @@ credentials must fail loudly. A fallback would mean some future self-test silent
 is reading, and nothing would light up. This is the same shape as everything else this week: an observation or
 a guard that turns itself off silently is not a guard.
 
-## 3) What spending actually looks like, measured
+## 3) What spending actually looks like, measured -- **the rule this table exists to enforce: a cell here carries no number and no estimate until a run prints one; "not executed yet" is the honest default**
 
 | Door | Cost per run | Source |
 | --- | --- | --- |
