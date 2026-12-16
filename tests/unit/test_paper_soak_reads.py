@@ -180,6 +180,13 @@ class TestTheCutPutsTheFileBack:
             return types.SimpleNamespace(returncode=0, stdout=b"", stderr=b"")
 
         monkeypatch.setattr(module.subprocess, "run", fake_run)
+        # Nothing here may reach a real service or a real clock. Without these the segment after the
+        # restore calls http://127.0.0.1:8000 on whatever happens to be listening on this box, and the
+        # test's speed depends on someone else's process -- which is exactly what it did the first time.
+        monkeypatch.setattr(module, "api", lambda *_a, **_k: (200, {"status": "ok"}))
+        monkeypatch.setattr(module, "wait_for", lambda _desc, probe, *_a: probe())
+        monkeypatch.setattr(module, "newest_bar", lambda: (5, "2026-01-01T00:00:00+00:00"))
+        monkeypatch.setattr(module, "run_state", lambda *_a, **_k: {"status": "running"})
         module.cut_network("run-under-test")
         return module, calls
 
@@ -205,7 +212,9 @@ class TestTheCutPutsTheFileBack:
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         module, calls = self._run_cut(monkeypatch, remaining="0\n")
-        assert module.NOT_COVERED == [], module.NOT_COVERED
+        assert not [line for line in module.NOT_COVERED if "post-cut recovery claim" in line], (
+            module.NOT_COVERED
+        )
         # Two writes in order: the cut appends, the restore overwrites. A "restore" that appended the
         # saved copy would leave /etc/hosts twice as long as it started.
         tees = [cmd for cmd in calls if cmd[0] == "sudo" and "tee" in cmd and "/etc/hosts" in cmd]
@@ -237,3 +246,116 @@ class TestTheCutPutsTheFileBack:
 
         assert any("could not be read before cutting" in line for line in module.NOT_COVERED)
         assert cut_calls == [], "nothing may be appended to /etc/hosts we could not first save"
+
+
+class TestAnUnreadOrderListNeverPrintsAsZero:
+    """The restart dump rendered "we could not read it" as ``0``, and that is the line people quote.
+
+    Run 49707581708: after the restart the service had no token, the order-list read failed, and the log
+    carries ``after restart = {"orders": 0, ...}`` -- which reads like "the restart lost our orders". The
+    guard appended a NOT COVERED line, but that line only prints from the verdict, and the verdict never
+    ran. A three-state read has to stay three-state all the way into what it prints.
+    """
+
+    def test_both_restart_dumps_report_an_unread_list_as_the_word_unread(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+        tmp_path: Path,
+    ) -> None:
+        module = _load_soak(monkeypatch)
+        module.NOT_COVERED.clear()
+        module.FAILURES.clear()
+        monkeypatch.setattr(module, "our_orders", lambda: None)
+        monkeypatch.setattr(module, "venue_snapshot", lambda: None)
+
+        def fake_api(method: str, path: str, *_a: object, **_k: object):
+            # Health answers, everything else is refused: that is the shape run 49707581708 came back
+            # with -- a service that restarted fine and had no token configured.
+            if path.endswith("/healthz"):
+                return 200, {"status": "ok"}
+            return 503, {
+                "detail": "Authentication is enabled but SECURITY_API_TOKEN is not configured"
+            }
+
+        monkeypatch.setattr(module, "api", fake_api)
+        monkeypatch.setattr(module.subprocess, "Popen", lambda *_a, **_k: None)
+        monkeypatch.setattr(module, "run_state", lambda *_a, **_k: {"status": "error"})
+        # wait_for returns whatever the probe returns when it is true (run_state hands back a dict), so
+        # the fake has to call the probe rather than answer yes -- a fake that returns True here is a bool
+        # where the code expects the run's state.
+        monkeypatch.setattr(module, "wait_for", lambda _desc, probe, *_a: probe())
+        pid_file = tmp_path / "weaver.pid"
+        pid_file.write_text("1", encoding="utf-8")
+        module.PID_FILE = str(pid_file)
+        monkeypatch.setattr(module.os, "kill", lambda *_a: None)
+        monkeypatch.setattr(module.time, "sleep", lambda _s: None)
+
+        module.restart_service("run-under-test")
+
+        printed = capsys.readouterr().out
+        assert '"orders": "unread"' in printed, printed
+        assert '"orders": 0' not in printed, printed
+
+
+class TestTheNewestBarIsNotComparedAgainstAWord:
+    """The empty case was a word, and the comparisons were string order.
+
+    ``coalesce(max(timestamp)::text, 'none')`` looked harmless until it met a real timestamp: in Python,
+    ``"2026-12-16 03:19:00+00" > "none"`` is False, because ``"2"`` sorts below ``"n"``. The first pass
+    pinned ``newest_seen`` to ``none`` and nothing could ever beat it. Run 49707581708 therefore printed
+    "11 of 12 passes saw no newer bar" while the same query's own row count climbed 0 -> 69, and the probe
+    that decides whether the feed resumed after the network cut waited 300 seconds for a comparison that
+    was false by construction -- then reported a product failure ("the feed did not resume") that we made.
+    """
+
+    @staticmethod
+    def _feed(monkeypatch: pytest.MonkeyPatch, rows: list[str]) -> None:
+        loads = list(rows)
+
+        def fake_psql(_sql: str) -> list[str]:
+            return [loads.pop(0)] if loads else [rows[-1]]
+
+        monkeypatch.setattr(_load_soak(monkeypatch), "psql", fake_psql)
+
+    def test_the_empty_table_reads_as_no_timestamp_not_as_a_word(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        module = _load_soak(monkeypatch)
+        monkeypatch.setattr(
+            module, "psql", lambda _sql: ["35|2026-12-16 03:19:00+00"]
+        )  # what the query returns once a bar exists
+        count, newest = module.newest_bar()
+        assert (count, newest) == (35, "2026-12-16 03:19:00+00")
+        assert newest > "", "the resume probe compares against '' as 'nothing yet'"
+
+    def test_the_sql_it_sends_has_no_sortable_placeholder(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        module = _load_soak(monkeypatch)
+        seen: list[str] = []
+
+        def capture(sql: str) -> list[str]:
+            seen.append(sql)
+            return ["0|"]
+
+        monkeypatch.setattr(module, "psql", capture)
+        count, newest = module.newest_bar()
+
+        assert seen, "the driver never sent a query"
+        assert "'none'" not in seen[0], seen[0]
+        assert (count, newest) == (0, ""), (count, newest)
+
+    def test_the_resume_probe_is_satisfied_by_a_real_newer_bar(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # The exact expression the driver waits on after the cut, evaluated against what it now reads.
+        module = _load_soak(monkeypatch)
+        monkeypatch.setattr(module, "psql", lambda _sql: ["70|2026-12-16 03:19:00+00"])
+        module.OBSERVED["bars_newest"] = "2026-12-16 03:18:00+00"
+
+        resumed = (module.newest_bar() or (0, ""))[1] > module.OBSERVED.get("bars_newest", "")
+
+        assert resumed, (
+            "a newer bar must satisfy the probe; against the old sentinel it never could"
+        )

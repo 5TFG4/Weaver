@@ -160,8 +160,13 @@ def wait_for(description: str, probe, timeout: float, interval: int = 5) -> Any:
 
 def newest_bar() -> tuple[int, str] | None:
     """(row count, newest timestamp) for the symbol we trade, from the table strategies read."""
+    # The empty case is the empty string, never a word. An earlier version coalesced it to ``'none'`` and
+    # every later comparison was string order: ``'2026-12-16 03:19:00+00' > 'none'`` is **False** (``'2'``
+    # sorts below ``'n'``), so once the placeholder was seen it stayed the newest value forever -- and run
+    # 49707581708 reported "11 of 12 passes saw no newer bar" while its own row count climbed from 0 to 69,
+    # and the resume probe after the network cut waited 300s for a comparison that could not be true.
     rows = psql(
-        "select count(*), coalesce(max(timestamp)::text,'none') from bars "
+        "select count(*), coalesce(max(timestamp)::text, '') from bars "
         f"where symbol='{SYMBOL}' and timeframe='{TIMEFRAME}'"
     )
     if not rows or "|" not in rows[0]:
@@ -269,7 +274,7 @@ def soak_window(run_id: str, minutes: float | None = None) -> None:
             )
         if passes % 10 == 1:
             log(
-                f"pass {passes}: bars={bar} newest={newest_seen or 'unread'} run={status} "
+                f"pass {passes}: bars={bar} newest={newest_seen or 'no bar yet'} run={status} "
                 f"venue_position={venue_position(snapshot)}"
             )
         time.sleep(POLL_SECONDS)
@@ -304,7 +309,18 @@ def restart_service(run_id: str) -> None:
         )
     before_orders = {o.get("client_order_id") for o in (before_raw or [])}
     before_position = venue_position(venue_snapshot())
-    dump("before restart", {"orders": len(before_orders), "venue_position": before_position})
+    # ``None`` stays ``None`` in the printed line. The guard above records the unread list as not covered,
+    # but a dump that renders "we could not read it" as 0 is the sentence a reader quotes -- run
+    # 49707581708 shows why: after the restart the service had no token, the order-list read failed, and
+    # the line that survives in the log is ``{"orders": 0, ...}``, which reads exactly like "the restart
+    # lost our orders".
+    dump(
+        "before restart",
+        {
+            "orders": len(before_orders) if before_raw is not None else "unread",
+            "venue_position": before_position,
+        },
+    )
 
     pid = None
     try:
@@ -381,7 +397,11 @@ def restart_service(run_id: str) -> None:
         )
     dump(
         "after restart",
-        {"orders": len(after_orders), "venue_position": after_position, "run": status},
+        {
+            "orders": len(after_orders) if after_raw is not None else "unread",
+            "venue_position": after_position,
+            "run": status,
+        },
     )
 
 
@@ -395,7 +415,9 @@ def cut_network(run_id: str) -> None:
     # first dispatch's restore ran ``sed`` with three expressions joined by ``|``, which is not sed
     # syntax: it exited 1, deleted nothing, and the driver printed "remaining matching lines: 3" and
     # then went on to wait five minutes for a bar that could not possibly arrive (run 49707581708).
-    # A restore is only a restore when the file is shown to be back.
+    # A restore is only a restore when the file is shown to be back. (That run also had a second reason
+    # to time out, since fixed: the resume probe compared a timestamp against the word ``'none'``; see
+    # ``newest_bar``. Do not read the timeout as proof the hosts file caused it.)
     try:
         with open("/etc/hosts", "rb") as handle:
             saved_hosts = handle.read()
@@ -665,7 +687,11 @@ def main() -> int:
     soak_window(run_id, post_restart)
     if CUT_SECONDS > 0:
         cut_network(run_id)
-        soak_window(run_id, min(10.0, SOAK_MINUTES / 12))
+        # Sampling window, not the soak: a 12-minute probe watches this for 1.0 minute, a 6-hour run for 10.
+    # That is fine for a probe and is NOT enough to support the sentence D-25 asks a 6-hour session to
+    # support. Before a 6-hour run is credited, either this window has to run its own length or the
+    # verdict line has to say how long it actually sampled.
+    soak_window(run_id, min(10.0, SOAK_MINUTES / 12))
     reconcile()
     flatten(run_id)
     try:
