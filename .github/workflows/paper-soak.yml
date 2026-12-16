@@ -13,6 +13,14 @@ name: Paper Soak
 # the driver prints what it actually covered, and the verdict line says "forward session", never
 # "the day".
 #
+# The budget, so the input can be chosen by arithmetic instead of by hope: soak_minutes=M costs
+#   M + min(10, M/12) post-cut + min(20, M/6) post-restart + ~29 fixed
+# minutes, the fixed part being healthz 180s + first-bar BARS_TO_WAIT 600s + the held cut + the 300s
+# resume wait + 90+120+60s of restart + the 180s flatten settle + export and upload (each read off the
+# driver, none estimated). M=300 costs ~359 -- one minute under this file's own ceiling. **M <= 270 is
+# what leaves >= 30 minutes of slack**, and a killed job prints no verdict and no evidence at all, which
+# is the whole loss of run 49707581708.
+#
 # Why it is its own workflow file rather than another job in ``alpaca-integration.yml``: the ceiling,
 # the inputs and the artifact rule are all different there, and two presses that spend from one
 # account review better apart. Everything else -- the manual gate, the credential guard, the refusal
@@ -22,9 +30,11 @@ on:
   workflow_dispatch:
     inputs:
       soak_minutes:
-        # 240 is what fits: boot + migrate + the first bar + the soak + the restart drill + the cut +
-        # reconciliation + flatten, with ~90 minutes of slack under the 360-minute ceiling. Raise it
-        # and the job gets killed mid-window, which reports a truncation instead of a verdict.
+        # 240 is what the original press assumed it fits; the budget above says it costs ~299 minutes
+        # (~61 of slack, not the ~90 this comment used to claim -- the number here is now read off the
+        # driver's constants, not guessed from their names). 270 is the largest value that still leaves
+        # >= 30 minutes. Raise it further and the job is killed mid-window, which reports a truncation
+        # instead of a verdict.
         description: "Minutes of forward soaking before the restart drill"
         type: string
         default: "240"
