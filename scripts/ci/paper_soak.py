@@ -332,6 +332,7 @@ def soak_window(run_id: str, minutes: float | None = None, label: str = "main") 
     being fed, and does it keep its own state. A soak that silently stopped trading and still
     finished green is the failure mode this whole file exists to prevent."""
     window = SOAK_MINUTES if minutes is None else minutes
+    OBSERVED[f"minutes_{label}"] = window
     log(f"[{label}] soaking {window} minutes, polling every {POLL_SECONDS}s")
     deadline = time.monotonic() + window * 60
     passes = 0
@@ -936,21 +937,44 @@ def main() -> int:
     return _verdict()
 
 
+def _sampling_note() -> str:
+    """How long each window actually sampled, in the verdict line itself.
+
+    The post-cut window is ``min(10, soak_minutes/12)``, so a six-hour session samples ten minutes there
+    while its main window is not capped. A verdict that does not say so reads like the whole session was
+    watched, and D-25's forward-evidence claim is exactly the sentence a reader takes at face value. This is
+    the pre-condition the driver's own comment demanded before a six-hour run could be credited -- stated,
+    not stretched.
+    """
+    parts = []
+    for label in sorted(k[len("minutes_") :] for k in OBSERVED if k.startswith("minutes_")):
+        minutes = OBSERVED[f"minutes_{label}"]
+        passes = OBSERVED.get(f"passes_{label}")
+        parts.append(f"{label}={minutes}min/{passes} passes")
+    return " sampled " + (", ".join(parts) if parts else "no window")
+
+
 def _verdict() -> int:
+    note = _sampling_note()
     for line in FAILURES:
         log(f"REAL FAILURE: {line}")
     for line in NOT_COVERED:
         log(f"NOT COVERED: {line}")
     dump("observed", OBSERVED)
     if FAILURES:
-        print(f"VERDICT: FAIL -- {len(FAILURES)} real failure(s), {len(NOT_COVERED)} not covered")
+        print(
+            f"VERDICT: FAIL -- {len(FAILURES)} real failure(s), {len(NOT_COVERED)} not covered;{note}"
+        )
         return 1
     if NOT_COVERED:
-        print(f"VERDICT: NOT COVERED -- {len(NOT_COVERED)} path(s) untested, 0 real failures")
+        print(
+            f"VERDICT: NOT COVERED -- {len(NOT_COVERED)} path(s) untested, 0 real failures;{note}"
+        )
         return 2
     print(
-        f"VERDICT: PASS -- {OBSERVED.get('soak_passes_total')} passes of a forward paper session, a deliberate "
-        "restart and a network cut survived, and the venue agreed with our books before the flatten"
+        f"VERDICT: PASS -- {OBSERVED.get('soak_passes_total')} passes of a forward paper session,{note}, a "
+        "deliberate restart and a network cut survived, and the venue agreed with our books before the "
+        "flatten"
     )
     return 0
 
