@@ -250,8 +250,8 @@ def our_net_position() -> float | None:
         return None
 
 
-def error_event_recorded(run_id: str) -> bool | None:
-    """Did recovery leave a trace? ``None`` means we could not read, which is not the same as "no".
+def error_event_rows(run_id: str) -> int | None:
+    """How many error events recovery left for this run. ``None`` means we could not read, not "zero".
 
     Read off the schema, not guessed: events live in the ``outbox`` table with columns
     ``id, type, payload (JSONB), created_at`` (src/walle/models.py:34-44, migration
@@ -265,7 +265,7 @@ def error_event_recorded(run_id: str) -> bool | None:
     if not rows:
         return None
     try:
-        return int(rows[0]) > 0
+        return int(rows[0])
     except ValueError:
         return None
 
@@ -482,17 +482,20 @@ def restart_service(run_id: str) -> None:
         )
     # "not silently" is a claim with a measurement in it: recovery's own path appends the event, so a
     # status change nobody can find in the log is a failure, not a detail.
-    recorded = error_event_recorded(run_id)
-    if recorded is None:
+    rows = error_event_rows(run_id)
+    OBSERVED["run_error_rows"] = rows
+    if rows is None:
         NOT_COVERED.append(
             "the restart drill's 'not silent' claim -- the outbox could not be read, so whether "
             "recovery recorded the transition is unknown, not satisfied"
         )
-    elif not recorded:
+    elif rows == 0:
         FAILURES.append(
             "recovery changed this run's status but left no run.Error event in the outbox -- the "
             "transition is silent, which is the thing the drill exists to catch"
         )
+    else:
+        log(f"run.Error rows in the outbox for this run: {rows}")
     after_raw = our_orders()
     if after_raw is None:
         NOT_COVERED.append(
@@ -602,22 +605,32 @@ def cut_network(run_id: str) -> None:
     if not alive:
         FAILURES.append("the service stopped answering /healthz during the cut and never came back")
         return
-    resumed = wait_for(
-        "a bar newer than the last one seen before the cut",
-        lambda: (newest_bar() or (0, ""))[1] > OBSERVED.get("bars_newest", ""),
-        300,
-    )
-    if not resumed:
-        FAILURES.append(
-            "after the network cut, no newer bar landed within 300s -- the feed did not resume"
+    status = (run_state(run_id) or {}).get("status")
+    if status not in {"running", "pending"}:
+        # Both claims below belong to a live run. The refresher feeds PENDING/RUNNING runs only
+        # (liveness.py:78-95), so a run that reads ERROR has nothing left to resume -- "unmeasurable" is
+        # the honest line, and printing a failure there blames the venue for our own restart.
+        NOT_COVERED.append(
+            f"the feed-resume and run-status claims after the cut -- this run reads {status!r} and the "
+            "refresher ingests bars for PENDING/RUNNING runs only (liveness.py:78-95), so there was "
+            "nothing here to resume; unmeasurable, not a pass"
         )
     else:
-        OBSERVED["bars_newest"] = (newest_bar() or (0, ""))[1]
-    state = run_state(run_id)
-    if (state or {}).get("status") != "running":
-        FAILURES.append(
-            f"after the network cut the run is {(state or {}).get('status')!r}, not running"
+        resumed = wait_for(
+            "a bar newer than the last one seen before the cut",
+            lambda: (newest_bar() or (0, ""))[1] > OBSERVED.get("bars_newest", ""),
+            300,
         )
+        if not resumed:
+            FAILURES.append(
+                "[post_cut] after the network cut, no newer bar landed within 300s -- the feed did not "
+                "resume (the run was live and being fed, so this is the venue's or the ingest path's, "
+                "not ours)"
+            )
+        else:
+            OBSERVED["bars_newest"] = (newest_bar() or (0, ""))[1]
+        if status != "running":
+            FAILURES.append(f"after the network cut the run is {status!r}, not running")
     NOT_COVERED.append(
         "partial writes and in-flight orders during the cut -- the drill blackholed DNS to 127.0.0.1 "
         "(connection refused), which is not the same as a stalled or half-delivered request"
@@ -658,13 +671,37 @@ def reconcile() -> None:
         NOT_COVERED.append(
             f"the local-to-venue diff -- our side read {ours!r}, the venue side read {theirs!r}; an unread side is not a zero"
         )
-    elif abs(ours - theirs) > 1e-9:
-        FAILURES.append(
-            f"the local-to-venue diff is not empty: our books say {ours}, the venue says {theirs} "
-            f"for {SYMBOL} -- nothing has been flattened yet, so this is a real disagreement"
-        )
     else:
-        log(f"local and venue agree on the position for {SYMBOL}: {ours}")
+        # The account-level equality was the wrong claim, and run 49727259122 showed the shape of the
+        # mistake: it failed with "our books say 0.0, the venue says 0.000995" while that 0.000995 was
+        # another run's leftover on this shared account. A number this run does not own cannot disagree
+        # with this run's books. What is attributable is the *movement during our window*, and only one
+        # direction of it is unambiguous on an account we share:
+        start = OBSERVED.get("venue_position_start")
+        if start is None:
+            NOT_COVERED.append(
+                "the local-to-venue diff -- the account's starting position was unreadable, so nothing "
+                f"moved can be attributed (our books say {ours}, the venue now says {theirs})"
+            )
+        elif abs((theirs - start) - ours) <= 1e-9:
+            log(
+                f"the account moved {theirs - start} for {SYMBOL} during this run and our own fills sum "
+                f"to {ours} -- these are the same number"
+            )
+        elif ours and abs(theirs - start) <= 1e-9:
+            # Unambiguous in this direction whatever else runs here: we believe we hold something and the
+            # account did not move at all while we were trading.
+            FAILURES.append(
+                f"our own books say we hold {ours} of {SYMBOL} but the account did not move during this "
+                f"run (start {start}, now {theirs}) -- we believe we hold something the venue never took"
+            )
+        else:
+            NOT_COVERED.append(
+                f"the local-to-venue diff -- the account moved {theirs - start} for {SYMBOL} during this "
+                f"run while our own fills sum to {ours} (start {start}, now {theirs}); this account is "
+                "shared, so an unexplained movement here is another actor's or the venue's rounding, not "
+                "a disagreement this run can be held to"
+            )
 
 
 def flatten(run_id: str) -> None:
@@ -688,22 +725,25 @@ def flatten(run_id: str) -> None:
     # nothing (``close_requests: []``) while the 0.0009975 on the books had been left by the earlier probe,
     # so the old FAILURE accused this run of a debt it never took on.
     fills = our_run_fill_count(run_id)
+    ours = our_net_position()
     closes = (body or {}).get("close_requests") if isinstance(body, dict) else None
-    if fills is None or closes is None:
+    if fills is None or closes is None or ours is None:
         NOT_COVERED.append(
-            f"whether this run's own flatten finished -- fills read {fills!r} and the flatten's "
-            f"close_requests read {closes!r}; an unread side is not a zero"
+            f"whether this run's own flatten finished -- fills read {fills!r}, our own net read {ours!r} "
+            f"and the flatten's close_requests read {closes!r}; an unread side is not a zero"
         )
-    elif fills and closes == []:
+    elif ours and closes == []:
         FAILURES.append(
-            f"this run filled {fills} time(s) and its own flatten returned no close request at all "
-            f"(venue still: {venue_position(venue_snapshot())!r}) -- a run that holds must be closable"
+            f"our own books say this run holds {ours} of {SYMBOL} (fills: {fills}) and its flatten "
+            f"returned no close request at all (venue still: {venue_position(venue_snapshot())!r}) -- a "
+            f"run that holds must be closable; the venue's own words: {(body or {}).get('refused')!r}"
         )
     else:
         NOT_COVERED.append(
             f"the venue's own flatness after our flatten -- it still shows "
-            f"{venue_position(venue_snapshot())!r} for {SYMBOL} while this run filled {fills} and its "
-            f"flatten asked for {closes!r}; this is a shared account, and another run's position is not "
+            f"{venue_position(venue_snapshot())!r} for {SYMBOL} while this run's own net is {ours} "
+            f"(fills: {fills}) and its flatten asked for {closes!r}; this is a shared account, and another "
+            "run's position is not "
             "this run's debt (CRED: the next lane run's own cleanup is the expected way it closes -- "
             "expectation, not measurement)"
         )
@@ -835,11 +875,14 @@ def main() -> int:
         print("VERDICT: NOT COVERED -- the run never reached a trading state")
         return 2
 
+    # Where the shared account stood before we traded anything. Not a claim that the account is ours --
+    # just the number the movement is measured against, which is what makes a leftover position from an
+    # earlier run somebody else's number instead of this run's failure.
+    OBSERVED["venue_position_start"] = venue_position(venue_snapshot())
+    log(
+        f"account position for {SYMBOL} before this run trades: {OBSERVED['venue_position_start']!r}"
+    )
     soak_window(run_id, label="main")
-    restart_service(run_id)
-    post_restart = min(20.0, SOAK_MINUTES / 6)
-    log(f"post-restart observation window: {post_restart} minutes")
-    soak_window(run_id, post_restart, label="post_restart")
     if CUT_SECONDS > 0:
         cut_network(run_id)
         # Sampling window, not the soak: a 12-minute probe watches this for 1.0 minute, a 6-hour run for 10.
@@ -847,6 +890,18 @@ def main() -> int:
         # support. Before a 6-hour run is credited, either this window has to run its own length or the
         # verdict line has to say how long it actually sampled.
         soak_window(run_id, min(10.0, SOAK_MINUTES / 12), label="post_cut")
+    # The cut runs *before* the restart, and this order is a measurement decision, not tidiness.
+    # ``recover()`` marks the run ERROR, and the liveness refresher ingests bars for PENDING/RUNNING runs
+    # only (liveness.py:78-95) -- so once the restart has happened there is no live run left to ask
+    # "did your feed resume?". Probe 49727259122 ran the cut after the restart and printed
+    # "after the network cut, no newer bar landed within 300s -- the feed did not resume" against a run
+    # that had been dead for three minutes and a newest bar that had been frozen since the kill. Both
+    # drills are measurable in one dispatch in this order; in the other order the cut can only ever be
+    # NOT COVERED, and the failure line reads like the venue let us down.
+    restart_service(run_id)
+    post_restart = min(20.0, SOAK_MINUTES / 6)
+    log(f"post-restart observation window: {post_restart} minutes")
+    soak_window(run_id, post_restart, label="post_restart")
     reconcile()
     requested, answered = feed_counts(run_id)
     OBSERVED["feed_windows_requested"] = requested
