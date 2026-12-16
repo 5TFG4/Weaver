@@ -119,6 +119,14 @@ jobs:
             echo "Refusing this run -- never falling back to ALPACA_PAPER_*: that key connects to the account the owner reads results from."
             exit 1
           fi
+          # Then print, in every run's log, which pair this session authenticated from -- by name and
+          # length only, never a value. CRED-2's rename-injection means everything downstream reads
+          # ALPACA_PAPER_* against paper-api, so a session log quoted later could not tell test-paper's pair
+          # from the long-horizon account's, and D-25 makes that account's evidence inadmissible here.
+          # Probe 4 (run 49733857767) is the measurement: its log carries no line naming the account, so
+          # "which account produced this" had to be inferred from the guard's script text -- inference,
+          # not a reading.
+          echo "Authenticated from ALPACA_TEST_API_KEY (test-paper, per CRED-2) -- key length ${#ALPACA_TEST_API_KEY}"
 
       - uses: actions/checkout@v6
 
