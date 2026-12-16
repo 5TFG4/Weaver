@@ -15,9 +15,9 @@ re-ordered, or edited. Verified with `md5sum` at copy time:
 | `orders_20261216.csv` | 15 (14 orders + header) | `a37f594f06c66ee41495fc4df66269c6` |
 | `fills_20261216.csv` | 14 (13 fills + header) | `6875d9067f332ec4de9f151f70df2358` |
 
-Why a copy instead of the scratch path: a test cannot read
-`/home/agent/projects/weaver/scratch/...` reliably — that directory is not part of any branch and
-does not survive a rebuild window, so the CI checkout would not contain it.
+Why a copy instead of the scratch path: `/home/agent/projects/weaver/scratch/...` **is not part of any
+branch, so it is not in a CI checkout** — a test reading it would pass on this box and find nothing to
+read in the lane.
 
 ## What each file is
 

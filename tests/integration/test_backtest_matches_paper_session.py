@@ -36,16 +36,19 @@ The measured result (all of it reproducible from the fixture)
 * The instants do **not** agree: exact ``(tick, side, qty)`` matches are **0/13**. Every pair is
   offset by exactly **-60 seconds** — the backtest decides one bar earlier — and the first
   divergence is position 0: backtest ``07:23 buy``, paper ``07:24 buy``.
-* The reason is visible on both sides and it is not the strategy. Both window rules cut at
-  ``bar.timestamp < as_of`` (``src/greta/greta_service.py:365``,
-  ``src/glados/services/market_data_service.py:141``), so the backtest reads the *just-closed* bar
-  out of a store that is already complete, while a forward run reads the store as it stood at that
-  second — one ingestion cycle older. Acting a bar later on the same signal puts the resulting
-  order at the next bar's open, which is why the backtest's simulated fill minutes equal the paper
-  order minutes **13/13** (asserted below). The *size* of the lag is measured here; its *cause* is a
-  reading of those two files plus the soak's own stale-window counts — 21 of 298 passes saw no newer
-  bar, per the artifact's ``summary.json``, which is a soak printout and is not copied here — because
-  the artifact records final store state and not ingestion time.
+* **Why the gap is exactly one bar is a hypothesis, and this file does not get to say it is not the
+  strategy.** Both window rules cut at ``bar.timestamp < as_of`` (``src/greta/greta_service.py:365``,
+  ``src/glados/services/market_data_service.py:141``), so a plausible mechanism is: the backtest reads
+  the just-closed bar out of a store that is already complete, while a forward run reads the store as it
+  stood a moment earlier, one ingestion cycle behind. That mechanism would also explain why the simulated
+  fill minutes match the paper order minutes **13/13** — acting a bar later on the same signal puts the
+  order at the next bar's open. **Nothing here measures it.** The artifact holds the store's *final*
+  state, not ingestion times, and the contiguity asserted below is a property of the tape as it stands
+  now: **it cannot reach back and show that both sides were handed the same window at each tick.** So the
+  size is stated as measured and the cause as a reading — of those two files, plus the soak's own
+  stale-window counts (21 of 298 passes, from ``summary.json``, a soak printout not copied here). A run
+  that recorded what each side read could turn this paragraph into a measurement; until then it is an
+  explanation someone read out of code.
 * Warm-up was tried both ways and neither direction hides a decision. Starting at the first stored
   bar (05:56) adds **2** decisions, at 06:46 and 06:49, that fall **before** the paper run started
   and cancel each other out (net zero at its first tick); starting at the paper run's first tick
@@ -666,8 +669,15 @@ async def test_the_closing_order_is_not_a_strategy_decision_and_its_execution_is
         "a closing request minted on a clean tick — it is no longer a flatten"
     )
 
-    # The execution leg that *is* present: one venue fill per strategy order, and those fills agree
-    # with what the run itself recorded. 13 rows, never 14.
+    # Counts, and nothing above counts: 13 venue fills for 13 filled orders, never 14.
+    #
+    # What the bag of prices does NOT say: there is no per-order correspondence here, and there cannot
+    # be one from these files. ``fills.order_id`` is a key into ``veda_orders.id`` -- the soak's own
+    # export SQL joins on exactly that (``scripts/ci/paper_soak.py:289``) -- and ``id`` is the one column
+    # the orders export does not carry. Checked, not assumed: ``fills.order_id`` appears among
+    # ``client_order_id`` **0 of 13** times and among ``exchange_order_id`` **0 of 13** times. So a bag
+    # equality on prices is a statement about two multisets, not about 13 pairings; which fill belongs to
+    # which order stays unopened, and the execution chain remains NOT COMPARED.
     fills = _rows("fills_20261216.csv")
     filled_orders = [order for order in _rows("orders_20261216.csv") if order["status"] == "filled"]
     assert len(fills) == STRATEGY_DECISIONS, (
@@ -676,4 +686,7 @@ async def test_the_closing_order_is_not_a_strategy_decision_and_its_execution_is
     assert len(filled_orders) == STRATEGY_DECISIONS, f"{len(filled_orders)} filled order rows"
     assert sorted(Decimal(fill["price"]) for fill in fills) == sorted(
         Decimal(order["filled_avg_price"]) for order in filled_orders
-    ), "the venue fills no longer match the filled orders price for price"
+    ), (
+        "the two price multisets no longer agree -- a statement about the two bags, still not about "
+        "which fill belongs to which order"
+    )
