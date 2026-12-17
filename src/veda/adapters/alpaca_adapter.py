@@ -120,6 +120,7 @@ class AlpacaAdapter(ExchangeAdapter):
         api_key: str,
         api_secret: str,
         paper: bool = True,
+        base_url: str | None = None,
     ) -> None:
         """
         Initialize Alpaca adapter.
@@ -128,6 +129,12 @@ class AlpacaAdapter(ExchangeAdapter):
             api_key: Alpaca API key
             api_secret: Alpaca API secret
             paper: Whether to use paper trading (default True)
+            base_url: Where the paper client sends its requests.  Ignored when
+                ``paper=False``: the SDK resolves ``url_override if url_override else
+                TRADING_PAPER if paper else TRADING_LIVE``, so an override on a client
+                that still believes it is sandboxed is precisely the mistake that sends
+                live-money orders to an unexpected host.  A live client keeps the
+                constant, and tests/unit/veda/test_alpaca_base_url.py says so in code.
 
         Raises:
             LiveTradingNotPermitted: If ``paper=False`` and ``WEAVER_ALLOW_LIVE`` is
@@ -140,7 +147,8 @@ class AlpacaAdapter(ExchangeAdapter):
         # reach the exchange derive from that one flag — `TradingClient(paper=...)` in
         # connect() (the SDK's own live/paper switch) and the hand-rolled activities
         # URL in list_trade_activities().  Refusing at the flag covers both, which a
-        # hostname check would not (F-8: the config `base_url` is read by nothing).
+        # hostname check would not (F-8: the config `base_url` now reaches the paper
+        # client only; a live client never sees it, so the flag still decides both doors).
         # Checked before anything else and before any client exists, so a refused
         # construction cannot have sent a request.
         #
@@ -172,6 +180,9 @@ class AlpacaAdapter(ExchangeAdapter):
         self._api_key = api_key
         self._api_secret = api_secret
         self._paper = paper
+        # Paper only, by the reasoning in the docstring: this is the single place the
+        # configured URL becomes something a request uses.
+        self._request_base_url: str | None = base_url if paper else None
 
         # Initialize clients (lazy - created on connect())
         self._trading_client: Any = None
@@ -222,6 +233,7 @@ class AlpacaAdapter(ExchangeAdapter):
             api_key=self._api_key,
             secret_key=self._api_secret,
             paper=self._paper,
+            url_override=self._request_base_url,
         )
 
         # Create data clients (SDK availability already verified above)
@@ -455,7 +467,11 @@ class AlpacaAdapter(ExchangeAdapter):
         """List trade activities from Alpaca account activities."""
         self._require_connection()
 
-        base_url = self.PAPER_TRADING_URL if self._paper else self.LIVE_TRADING_URL
+        # The second door: this path builds its own request, so it takes the same
+        # instance value the SDK client was given — never the class constant alone.
+        base_url = self._request_base_url or (
+            self.PAPER_TRADING_URL if self._paper else self.LIVE_TRADING_URL
+        )
         url = f"{base_url}/v2/account/activities"
         headers = {
             "APCA-API-KEY-ID": self._api_key,

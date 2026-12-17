@@ -34,6 +34,7 @@ def create_alpaca_adapter(credentials: AlpacaCredentials) -> AlpacaAdapter:
         api_key=credentials.api_key,
         api_secret=credentials.api_secret,
         paper=credentials.is_paper,
+        base_url=credentials.base_url,
     )
 
 
