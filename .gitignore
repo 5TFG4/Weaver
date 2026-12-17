@@ -203,3 +203,6 @@ log
 haro/.vite/
 haro/node_modules/
 haro/dist/
+
+# Local devkit run dir (pid files, logs, exported evidence) -- see docs/devkit.md
+.devkit/
