@@ -64,7 +64,7 @@ async def test_paper_client_actually_holds_the_configured_url(no_venue_account: 
         api_key=KEY,
         api_secret=SECRET,
         paper=True,
-        base_url=OVERRIDE,  # type: ignore[call-arg]
+        base_url=OVERRIDE,
     )
     await overridden.connect()
     assert overridden._trading_client._base_url == OVERRIDE
@@ -80,7 +80,7 @@ async def test_the_url_does_not_move_the_live_client(
         api_key=KEY,
         api_secret=SECRET,
         paper=False,
-        base_url=OVERRIDE,  # type: ignore[call-arg]
+        base_url=OVERRIDE,
     )
     await adapter.connect()
 
@@ -114,7 +114,7 @@ async def test_activities_url_comes_from_the_instance_not_the_class_constant(
             return httpx.Response(200, json=[], request=httpx.Request("GET", url))
 
     monkeypatch.setattr("src.veda.adapters.alpaca_adapter.httpx.AsyncClient", _CapturingClient)
-    adapter = AlpacaAdapter(api_key=KEY, api_secret=SECRET, paper=True, base_url=OVERRIDE)  # type: ignore[call-arg]
+    adapter = AlpacaAdapter(api_key=KEY, api_secret=SECRET, paper=True, base_url=OVERRIDE)
     adapter._connected = True
 
     from datetime import UTC, datetime
