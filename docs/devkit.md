@@ -22,6 +22,14 @@ answers the way the client library asks it to. A full soak here produces the sam
   product's own ingest path, and a synthetic continuation keeps the newest bar advancing so the soak's liveness
   check is actually measured rather than stubbed. **A green soak here therefore says nothing about the data host,
   the websocket feed, or clock-skew against real timestamps.**
+- **The three dead market-data methods are not served, on purpose.** `get_latest_bar`/`get_latest_quote`/
+  `get_latest_trade` are already ruled in §6 item 4 of the plan -- **deleted, not repaired**, because nothing in
+  `src/` calls them. Building a venue stand-in for an interface the plan has decided to remove would be
+  stand-in machinery in service of a surface that should shrink.
+
+**Dependency, stated as a fact and not a wish:** the fake venue needs the seam in `origin/base-url-seam`
+(`base_url` threaded into `TradingClient(url_override=...)`). Until that lands, `ALPACA_PAPER_BASE_URL` is
+decorative -- F-8's own words -- and `up.sh` pointing at a fake would still reach the real host.
 - **Money.** There is no key to spend, by construction. It is not a safety feature we asserted; it is the absence
   of the thing.
 
