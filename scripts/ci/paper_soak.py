@@ -381,6 +381,13 @@ def soak_window(run_id: str, minutes: float | None = None, label: str = "main") 
                 f"[{label}] pass {passes}: bars={bar} newest={newest_seen or 'no bar yet'} run={status} "
                 f"venue_position={venue_position(snapshot)}"
             )
+        # Export as the window goes, not only when it ends. The session the driver exists for is longer
+        # than anything a CI job can host, so the evidence file is the only thing a later session can
+        # read -- and until this line existed, a driver killed mid-window had produced no structured
+        # evidence of the minutes it had already watched (``write_evidence`` was reachable only from the
+        # two early exits and the end of the run). It runs every pass, so the worst a death can cost is
+        # one pass of readings.
+        write_evidence()
         time.sleep(POLL_SECONDS)
     # Named per window, and a running total beside it. The summary artifact used to carry only the last
     # window's numbers, so the file that gets downloaded to recompute the day said ``soak_passes: 1``
@@ -790,6 +797,20 @@ EVIDENCE_QUERIES = {
 }
 
 
+def _write_atomic(target: str, payload: str) -> None:
+    """Write beside the target and rename into place.
+
+    Two readers matter here: the person who opens the file after a session dies, and the next export
+    itself. Neither should ever see a half-written file, and neither should lose a good reading because
+    a later write was interrupted. ``os.replace`` is atomic within a filesystem, so the staging name is
+    the only thing that ever appears and disappears.
+    """
+    staging = f"{target}.tmp"
+    with open(staging, "w") as sink:
+        sink.write(payload)
+    os.replace(staging, target)
+
+
 def write_evidence() -> None:
     """Write the whitelisted rows next to each other so the day can be replayed without the
     container. Item 2's precondition is that the day's bars and config still exist afterwards --
@@ -812,21 +833,27 @@ def write_evidence() -> None:
     for name, sql in EVIDENCE_QUERIES.items():
         target = os.path.join(os.path.dirname(EVIDENCE_CSV) or ".", f"{name}.csv")
         try:
-            with open(target, "w") as sink:
-                proc = subprocess.run(
-                    ["psql", "-Atc", f"copy ({sql}) to stdout with csv header"],
-                    capture_output=True,
-                    text=True,
-                    timeout=120,
-                    check=False,
+            # Read first, replace second. The old shape opened the target for writing and *then* ran
+            # psql, whose timeout is 120 seconds -- so a kill inside that window left a zero-byte CSV
+            # where yesterday's real reading had been. A cold session reads an empty CSV as "no rows",
+            # which is a quieter lie than a missing file, and exporting as we go made that window a
+            # daily event instead of a once-a-run one.
+            proc = subprocess.run(
+                ["psql", "-Atc", f"copy ({sql}) to stdout with csv header"],
+                capture_output=True,
+                text=True,
+                timeout=120,
+                check=False,
+            )
+            if proc.returncode != 0:
+                # Leave whatever good copy is already there standing. Overwriting a real reading with
+                # an empty file because one read failed is the same trade the old shape made.
+                log(
+                    f"evidence {name}.csv: read unavailable (exit {proc.returncode}): {proc.stderr.strip()[:160]}; "
+                    "the previous copy is left as it was"
                 )
-                if proc.returncode != 0:
-                    sink.write("")
-                    log(
-                        f"evidence {name}.csv: read unavailable (exit {proc.returncode}): {proc.stderr.strip()[:160]}"
-                    )
-                    continue
-                sink.write(proc.stdout)
+                continue
+            _write_atomic(target, proc.stdout)
             written.append(f"{name}.csv")
             log(f"evidence {name}.csv: {len(proc.stdout.splitlines())} lines")
         except Exception as exc:  # noqa: BLE001
@@ -836,10 +863,10 @@ def write_evidence() -> None:
     # (run 49707581708, ``grep -c VERDICT`` over its own log: 0). A verdict has to survive a failed
     # export, because the export is the copy of the day -- not the reading of it.
     try:
-        with open(EVIDENCE_CSV, "w") as sink:
-            sink.write(
-                json.dumps({"observed": OBSERVED, "files": written}, indent=2, default=str) + "\n"
-            )
+        _write_atomic(
+            EVIDENCE_CSV,
+            json.dumps({"observed": OBSERVED, "files": written}, indent=2, default=str) + "\n",
+        )
     except OSError as exc:
         NOT_COVERED.append(
             f"the evidence export -- {EVIDENCE_CSV} could not be written ({type(exc).__name__}: {exc})"

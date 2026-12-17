@@ -18,6 +18,7 @@ from __future__ import annotations
 import importlib.util
 import subprocess
 import types
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -842,3 +843,121 @@ class TestTheVerdictSaysHowLongItWatched:
             # The capped window has to be visible at the same ratio as the uncapped one, or a six-hour
             # session's ten minutes of post-cut watching disappears into a sentence about the whole day.
             assert "post_cut=10.0min/10 passes" in line, line
+
+
+class TestEvidenceFlushesWhileTheWindowRuns:
+    """A day run has to be readable while it is still running, not only after it finishes.
+
+    The session the owner wants is longer than any CI job can host, so the evidence file is the only
+    thing a later session can judge. Measured today: ``write_evidence`` is defined at
+    ``scripts/ci/paper_soak.py:793`` and called from ``:885``, ``:894`` and ``:938`` -- the two early
+    exits and the end of the run. **Nothing inside ``soak_window`` flushes**, so a driver killed two
+    minutes into a window leaves no structured evidence of those two minutes at all.
+
+    This pins the smallest contract that makes a death survivable: at least one export per ten passes,
+    proportional to how much of the window actually ran. Not a watchdog, not a second writer -- one
+    call on a loop that already exists.
+    """
+
+    def test_a_window_exports_as_it_goes(self, tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
+        module = _load_soak(monkeypatch)
+        monkeypatch.setenv("SOAK_EVIDENCE_CSV", str(tmp_path / "summary.json"))
+        module.EVIDENCE_CSV = str(tmp_path / "summary.json")
+        module.POLL_SECONDS = 0.01
+
+        exports = 0
+
+        def record_export() -> None:
+            nonlocal exports
+            exports += 1
+
+        state_reads = 0
+
+        def run_state(_run_id: str) -> dict[str, str]:
+            nonlocal state_reads
+            state_reads += 1
+            return {"status": "running"}
+
+        ticks = 0
+
+        def newest_bar() -> tuple[int, str]:
+            nonlocal ticks
+            ticks += 1
+            # Strictly advancing, so the window does not also report "the newest bar never advanced" --
+            # a failure this test is not about would bury the one it is about. Wrapping the seconds
+            # field at :59 is what made an early draft of this test lie.
+            stamp = datetime(2026, 12, 17, tzinfo=UTC) + timedelta(seconds=ticks)
+            return (ticks, stamp.isoformat())
+
+        monkeypatch.setattr(module, "write_evidence", record_export)
+        monkeypatch.setattr(module, "run_state", run_state)
+        monkeypatch.setattr(module, "newest_bar", newest_bar)
+        monkeypatch.setattr(module, "venue_snapshot", lambda: {"positions": []})
+        monkeypatch.setattr(module, "venue_position", lambda _snapshot: 0)
+
+        module.soak_window("run-under-test", minutes=0.02, label="unit")
+
+        assert state_reads >= 20, (
+            f"the window ran {state_reads} passes; the test is too short to judge"
+        )
+        # Proportional, and therefore impossible to satisfy with a single export at the end.
+        assert exports >= state_reads // 10, (
+            f"{state_reads} passes produced {exports} evidence export(s); a run that exports only when "
+            "it finishes is unreadable to anything that died mid-window"
+        )
+
+
+class TestAnExportNeverDestroysAGoodReading:
+    """Exporting as it goes only helps if a bad export cannot eat the good one.
+
+    The shape being replaced: ``open(target, "w")`` truncated the file and *then* ran ``psql``, whose
+    timeout is 120 seconds. So either a non-zero read left an empty file in place of yesterday's real
+    rows, or a kill inside that window did the same -- and a cold session reads an empty CSV as "there
+    were no rows", which is quieter and worse than a missing file.
+    """
+
+    def _run(self, module, exit_code: int, stdout: str = "", stderr: str = "read failed"):
+        def fake_run(_cmd, **_kwargs):
+            return subprocess.CompletedProcess(
+                args=["psql"], returncode=exit_code, stdout=stdout, stderr=stderr
+            )
+
+        monkeypatch_setattr = pytest.MonkeyPatch()
+        monkeypatch_setattr.setattr(subprocess, "run", fake_run)
+        try:
+            module.write_evidence()
+        finally:
+            monkeypatch_setattr.undo()
+
+    def test_a_failed_read_leaves_no_file_rather_than_an_empty_one(
+        self, tmp_path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        module = _load_soak(monkeypatch)
+        module.EVIDENCE_CSV = str(tmp_path / "summary.json")
+        name = next(iter(module.EVIDENCE_QUERIES))
+
+        self._run(module, exit_code=1)
+
+        assert not (tmp_path / f"{name}.csv").exists(), (
+            "a failed read wrote a file; a cold session reads a 0-byte CSV as 'no rows'"
+        )
+
+    def test_a_later_failed_read_keeps_the_earlier_reading_intact(
+        self, tmp_path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        module = _load_soak(monkeypatch)
+        module.EVIDENCE_CSV = str(tmp_path / "summary.json")
+        name = next(iter(module.EVIDENCE_QUERIES))
+        target = tmp_path / f"{name}.csv"
+        good = "id\n42\n"
+
+        self._run(module, exit_code=0, stdout=good)
+        assert target.read_text() == good, "the successful export did not land its reading"
+
+        self._run(module, exit_code=1)
+
+        assert target.read_text() == good, (
+            "a failed export overwrote a reading that was there -- exporting as it goes must not be a "
+            "way to lose evidence"
+        )
+        assert not (tmp_path / f"{name}.csv.tmp").exists(), "the staging file was left behind"
