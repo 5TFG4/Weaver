@@ -562,7 +562,11 @@ def test_an_endpoint_naming_another_host_than_its_mode_dials_is_refused(tmp_path
         creds.load("lane", path)
 
     message = str(refused.value)
-    assert "api.alpaca.markets" in message and "paper-api.alpaca.markets" in message
+    # Asserted on the expected host and the mode, not on the claimed host: ``api.alpaca.markets`` is a
+    # substring of ``paper-api.alpaca.markets``, so naming both was an assertion that could not tell the
+    # two apart (review round on PR #93).
+    assert creds.PAPER_BASE_URL in message
+    assert 'mode "paper"' in message
 
 
 def test_an_endpoint_that_agrees_with_its_mode_is_accepted(tmp_path: Path) -> None:
@@ -597,5 +601,77 @@ def test_the_two_host_constants_agree_with_the_adapter() -> None:
     """
     from src.veda.adapters.alpaca_adapter import AlpacaAdapter
 
-    assert creds.PAPER_BASE_URL == AlpacaAdapter.PAPER_TRADING_URL
-    assert creds.LIVE_BASE_URL == AlpacaAdapter.LIVE_TRADING_URL
+    # The whole mapping, not the two hosts one at a time: a third mode added here would otherwise inherit
+    # no comparison at all. What this cannot prove is where the SDK's own trading client goes -- that is
+    # chosen by the ``paper=`` flag and pinned in ``tests/unit/veda/test_alpaca_live_guard.py``.
+    assert creds.MODE_BASE_URL == {
+        creds.PAPER_MODE: AlpacaAdapter.PAPER_TRADING_URL,
+        creds.LIVE_MODE: AlpacaAdapter.LIVE_TRADING_URL,
+    }
+
+
+def test_a_rejected_endpoint_does_not_echo_what_was_pasted_into_it(tmp_path: Path) -> None:
+    """A refusal about a host prints the host we expected, never the string that arrived.
+
+    The field is untrusted input the moment it is in the file, and a URL is a place people put credentials:
+    ``https://user:hunter2@host`` is ordinary URL syntax. The CLI prints this refusal to stderr, so
+    echoing the claim would move a secret out of a 600 file and into a terminal scrollback, a CI log, or
+    the agent's context -- the line this module already draws by printing lengths instead of values. The
+    first version of the guard echoed it verbatim, and the review round on PR #93 reproduced that.
+    """
+    path = _write(
+        tmp_path,
+        _one_profile(endpoint="https://weaver:hunter2sup3rsecret@paper-api.alpaca.markets"),
+    )
+
+    with pytest.raises(creds.CredentialError) as refused:
+        creds.load("lane", path)
+
+    message = str(refused.value)
+    assert creds.PAPER_BASE_URL in message
+    assert "hunter2sup3rsecret" not in message
+    assert "weaver:" not in message
+
+
+def test_enter_accepts_a_mode_written_with_stray_spaces_and_capitals(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The paste path has to normalise the mode the same way the loader does, or a typo crashes it.
+
+    ``_require_paper_mode`` lower-cases and strips; the first version of the endpoint default looked the
+    raw field up in ``MODE_BASE_URL``, so ``" PAPER "`` raised ``KeyError`` -- and raised it after both
+    hidden prompts had been answered, the one place a crash is worst: the values are already typed and the
+    file is left as it was.
+    """
+    entry = _one_profile()["lane"]
+    entry.pop("endpoint", None)
+    entry["mode"] = " PAPER "
+    path = _write(tmp_path, {"lane": entry})
+    _hidden(monkeypatch, FAKE_KEY, FAKE_SECRET)
+
+    creds.enter("lane", path)
+
+    saved = json.loads(path.read_text())
+    assert saved["profiles"]["lane"]["api_key"] == FAKE_KEY
+    assert saved["profiles"]["lane"]["endpoint"] == creds.PAPER_BASE_URL
+
+
+def test_enter_refuses_an_endpoint_that_cannot_be_selected_before_it_asks_for_a_key(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Typing two hidden values into a profile that will be refused on load is a wasted paste."""
+    path = _write(tmp_path, _one_profile(endpoint="https://api.alpaca.markets"))
+    asked = _hidden(monkeypatch, FAKE_KEY, FAKE_SECRET)
+
+    with pytest.raises(creds.CredentialError):
+        creds.enter("lane", path)
+
+    assert asked == [], "the refusal has to come before the prompts, not after them"
+
+
+def test_the_sample_file_agrees_with_the_loader_about_which_mode_dials_which_host() -> None:
+    """The example file is what a new box copies, so a host out of line there means a refusal on first use."""
+    sample = json.loads((REPO / "scripts" / "devkit" / "credentials.example.json").read_text())
+
+    for name, entry in sample["profiles"].items():
+        assert entry["endpoint"] == creds.MODE_BASE_URL[entry["mode"]], name

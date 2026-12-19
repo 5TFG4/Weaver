@@ -61,10 +61,13 @@ refusal names the ruling it carries. Save a pair into `soak` whenever you like â
 different acts.
 
 The loader also: never takes a value from the environment (a parent shell's `ALPACA_*` cannot override the
-file); checks a declared `endpoint` against the constant its `mode` dials and refuses a disagreement;
-refuses a file that is group- or world-readable, a profile that omits its `venue`, an empty value, and a
-file inside a path git would commit; prints only lengths and labels, never values; and does not echo the
-offending line when the JSON is malformed.
+file); checks a declared `endpoint` against the constant its `mode` dials and refuses a disagreement â€”
+naming the expected host and never the value in the file, because a URL is a place people put credentials
+and a refusal must not become the place a pasted secret is printed; refuses a file that is group- or
+world-readable, a profile that omits its `venue`, an empty value, and a file inside a path git would
+commit; prints only lengths and labels, never values; and does not echo the offending line when the JSON is
+malformed. `--enter` runs every check on an existing profile **before** the first hidden prompt, so a
+profile that would be refused on load never costs a paste.
 
 ## Commands
 

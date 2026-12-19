@@ -269,14 +269,17 @@ def _require_matching_endpoint(name: str, entry: dict, source: Path, money_mode:
     text = str(claimed).strip().rstrip("/").lower()
     if not text.startswith("https://"):
         raise CredentialError(
-            f'profile {name!r} in {source} has endpoint {claimed!r}: it must start with "https://" -- a '
-            f"key pasted into a plain-http address leaves the account's credentials on the wire unencrypted."
+            f'profile {name!r} in {source} has an "endpoint" that is not an https:// address. The value is '
+            f"not printed here on purpose (see the note below the refusal): a URL is a place people put "
+            f"credentials, and a key must not travel in the clear anyway."
         )
     if text != expected:
         raise CredentialError(
-            f'profile {name!r} in {source} says endpoint {text!r} but mode "{money_mode}" dials {expected!r}. '
-            f"The file does not choose the host -- mode does, and this tool reads the host to check it "
-            f"against the code, not to override it. Fix the field, or change the mode deliberately."
+            f'profile {name!r} in {source} has an "endpoint" that is not the host mode "{money_mode}" '
+            f"dials ({expected}). The file does not choose the host -- mode does; this field is read to "
+            f"check it against the code, not to override it. Fix the field, or change the mode "
+            f"deliberately. The value in the file is not echoed: a URL is a place people put credentials, "
+            f"so a refusal about a host may not become the place a pasted secret is printed."
         )
 
 
@@ -378,11 +381,20 @@ def enter(profile_name: str, path: str | os.PathLike[str] | None = None) -> Prof
     data = _read_json(source) if source.exists() else {"default": profile_name, "profiles": {}}
     profiles = data.setdefault("profiles", {})
     entry = dict(profiles.get(profile_name) or {})
+    default_endpoint = PAPER_BASE_URL
     if entry:
         # An entry that already exists has to say what kind of account it is before we type anything
         # into it. A new one is created as paper for the simple reason that this tool has no other path.
         _require_known_venue(profile_name, entry, source)
-        _require_paper_mode(profile_name, entry, source)
+        # Every check on an existing entry happens before the first prompt. The values are typed into a
+        # hidden prompt and cannot be recovered from the terminal afterwards, so a profile that would be
+        # refused on load has to say so while the paste is still free -- and a refusal that crashed
+        # half-way through the prompts (the first version looked an un-normalised mode up in
+        # ``MODE_BASE_URL`` and raised ``KeyError`` for ``" PAPER "``) leaves him having typed a working
+        # pair into a file it did not write.
+        money_mode = _require_paper_mode(profile_name, entry, source)
+        _require_matching_endpoint(profile_name, entry, source, money_mode)
+        default_endpoint = MODE_BASE_URL[money_mode]
 
     key = getpass.getpass(f"api_key for profile '{profile_name}' (hidden): ").strip()
     secret = getpass.getpass(f"api_secret for profile '{profile_name}' (hidden): ").strip()
@@ -397,10 +409,11 @@ def enter(profile_name: str, path: str | os.PathLike[str] | None = None) -> Prof
             "what": entry.get("what") or profile_name,
             "venue": entry.get("venue") or SUPPORTED_VENUES[0],
             "mode": entry.get("mode") or PAPER_MODE,
-            # Written complete rather than left out, so a profile created here is a profile the owner can
-            # read without wondering what it points at. It stays checked on every later read: an
-            # ``endpoint`` that disagrees with its own ``mode`` is refused, not honoured.
-            "endpoint": entry.get("endpoint") or MODE_BASE_URL[entry.get("mode") or PAPER_MODE],
+            # Written complete rather than left out, so a profile created here is one the owner can read
+            # without wondering what it points at. It is derived from the normalised mode, never from the
+            # raw field, and it stays checked on every later read: an ``endpoint`` that disagrees with its
+            # own ``mode`` is refused, not honoured.
+            "endpoint": entry.get("endpoint") or default_endpoint,
             "api_key": key,
             "api_secret": secret,
         }
