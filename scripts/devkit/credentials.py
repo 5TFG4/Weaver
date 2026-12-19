@@ -40,9 +40,11 @@ PAPER_BASE_URL = "https://paper-api.alpaca.markets"
 #: path is odd on purpose -- ``/d/Projects/lattice/anchor/.weaver/`` is the one folder that holds every
 #: credential on this box, the same directory the owner's own files (D-9) sit in, on the one host-backed
 #: share mounted here, so a container rebuild spares it. From Windows the same file reads
-#: ``D:\\Projects\\lattice\\anchor\\.weaver\\credentials.devkit.json``. Any other box points at its own
+#: ``D:\\Projects\\lattice\\anchor\\.weaver\\credentials.json``. It is the only credential file this
+#: box reads: the two files D-9 named and the checker that parsed them are archived under
+#: ``.weaver/legacy-20261219/``, because one paste job needs one shape. Any other box points at its own
 #: file with ``WEAVER_DEVKIT_CREDENTIALS`` rather than editing this constant.
-MACHINE_DEFAULT_PATH = "/d/Projects/lattice/anchor/.weaver/credentials.devkit.json"
+MACHINE_DEFAULT_PATH = "/d/Projects/lattice/anchor/.weaver/credentials.json"
 
 #: The only account type this tool will touch. The type is a field in the file, not a hint in a name:
 #: this repository already has a case where a variable named ``ALPACA_PAPER_*`` carried the disposable
