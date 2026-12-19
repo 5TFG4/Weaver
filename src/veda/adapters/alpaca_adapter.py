@@ -102,24 +102,31 @@ def resolve_trading_base_url(*, paper: bool, claimed: str | None = None) -> str:
     if claimed is None:
         return expected
 
-    raw = claimed.strip().rstrip("/")
+    # Lowercased before the suffix is removed, in the same order as the loader's copy of this rule: `.../V2` has to
+    # mean the same thing to both, or the two dialects disagree on the one input nobody thought to test. The value is
+    # never dialled as written -- `expected` is returned -- so case only ever decides accept/refuse.
+    raw = claimed.strip().rstrip("/").lower()
     if raw.endswith("/v2"):
         raw = raw[: -len("/v2")]
 
     try:
         parsed = urlsplit(raw)
-        # `.port` is a property that raises for a non-numeric port, so it is read inside the same guard as the
-        # split. Letting it out turns a refusal into a bare ValueError, which every caller reads as a crash rather
-        # than as "this endpoint is not ours to dial" -- and the first version of this function did exactly that.
         port = parsed.port
-    except ValueError as exc:
+        # `.hostname` too: it applies the IDNA/NFKC checks and raises on a netloc a person pasted full-width
+        # characters into -- one of the reviewer's reproductions put a password in that text. Read outside the guard,
+        # it escapes as a bare ValueError whose message names the host.
+        host = (parsed.hostname or "").lower()
+    except ValueError:  # never `as exc` + `from exc`: see the note on the raise below
         raise TradingEndpointRefused(
-            f"a trading endpoint was configured that cannot be read as an https origin; the only accepted value "
-            f"for this money class is {expected}"
-        ) from exc
+            "a trading endpoint was configured that cannot be read as an https origin; the only accepted value "
+            f"for this money class is {expected}. The refused value is not quoted here on purpose."
+            # `from None`, not `from exc`. The standard library's message *is* the refused text -- "Port could not be
+            # cast to integer value as 'SK-...'" or "netloc 'me:pw...' contains invalid characters" -- and a cause
+            # chain prints it even when our own message does not. Two callers print tracebacks: `glados/app.py` on
+            # startup, and `scripts/ci/venue_snapshot.py` into a CI log on a public repository.
+        ) from None
 
     scheme = (parsed.scheme or "").lower()
-    host = (parsed.hostname or "").lower()
 
     def refuse(why: str) -> TradingEndpointRefused:
         return TradingEndpointRefused(

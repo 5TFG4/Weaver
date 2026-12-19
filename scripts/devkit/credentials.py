@@ -289,11 +289,16 @@ def normalise_trading_endpoint(name: str, claimed: object, source: Path, money_m
     try:
         parsed = urlsplit(raw)
         port = parsed.port  # a property that raises for a non-numeric port; read inside the guard
+        host = (
+            parsed.hostname or ""
+        ).lower()  # applies IDNA/NFKC; raises on a pasted full-width netloc
     except ValueError:
-        raise refuse("it cannot be read as an https origin")
+        # `from None`: the chained ValueError's own message contains the refused text (a bad port, or a netloc with
+        # userinfo in it), and a traceback prints the chain even when this message does not. The CLI prints only
+        # `str(exc)`, but this module is imported by other tools, and this repository is public.
+        raise refuse("it cannot be read as an https origin") from None
 
     scheme = (parsed.scheme or "").lower()
-    host = (parsed.hostname or "").lower()
     if scheme != "https":
         raise refuse("it is not an https origin")
     if parsed.username or parsed.password:

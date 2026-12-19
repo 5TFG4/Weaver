@@ -20,6 +20,7 @@ recorders, so a refusal that happens "before any client exists" is an observable
 
 from __future__ import annotations
 
+import traceback
 from datetime import UTC, datetime
 
 import pytest
@@ -284,6 +285,14 @@ def test_no_base_url_means_todays_constant_so_every_existing_call_site_is_unchan
         ("https://paper-api.alpaca.markets?token=QUERY-SECRET-VALUE", "QUERY-SECRET-VALUE"),
         ("https://user:hunter2@paper-api.alpaca.markets", "hunter2"),
         ("https://paper-api.alpaca.markets:8443", "8443"),
+        # Two reproductions from the review round: the standard library's own message carries the refused text for a
+        # non-numeric port and for a netloc with userinfo in it, so the exception *chain* leaks even when our own
+        # message does not.
+        ("https://paper-api.alpaca.markets:SK-SECRET-TOKEN-123", "SK-SECRET-TOKEN-123"),
+        # A full-width character in the authority makes `.hostname` raise under NFKC, and that error text carries
+        # the userinfo. Read inside the guard it is a clean refusal; read outside, a crash naming the host.
+        ("https://me:pwSECRETPW\uff03@paper-api.alpaca.markets", "pwSECRETPW"),
+        ("https://paper-api.alpaca.markets\uff03frag", "\uff03frag"),
         ("https://evil.example", "evil.example"),
         ("FAKE-SECRET-NOT-A-URL", "FAKE-SECRET-NOT-A-URL"),
     ],
@@ -294,12 +303,26 @@ def test_a_refusal_quotes_neither_the_value_nor_a_piece_of_it(claimed, secret_fr
     A refusal is printed -- CI log, terminal, run summary -- and the refused string is exactly the kind of text a
     person pastes a token into. Naming the *shape* that is wrong is enough for the reader, because the message also
     names the one value that would have been accepted.
+
+    Both the message **and the formatted traceback** are checked, because checking only ``str(exc)`` is what let the
+    second round through: ``raise ... from exc`` keeps the standard library's ``ValueError`` as the cause, and its
+    message *is* the refused text. Two callers print tracebacks -- ``glados/app.py`` at startup, and
+    ``scripts/ci/venue_snapshot.py`` into a CI log on a public repository.
     """
     with pytest.raises(VedaError) as refused:
         resolve_trading_base_url(paper=True, claimed=claimed)
     message = str(refused.value)
-    assert secret_fragment not in message, f"a refused value was echoed: {message}"
+    # Case-folded, because the rule lowercases before it parses: comparing case-sensitively is how this very test
+    # first passed while the leak was present -- the chained ``ValueError`` carried ``sk-secret-token-123`` while the
+    # table asked about ``SK-SECRET-TOKEN-123``. A leak that differs only in case is still a leak.
+    folded_message, folded_fragment = message.lower(), secret_fragment.lower()
+    assert folded_fragment not in folded_message, f"a refused value was echoed: {message}"
     assert PAPER_HOST in message, "the message no longer says what would have been accepted"
+
+    chain = "".join(
+        traceback.format_exception(type(refused.value), refused.value, refused.value.__traceback__)
+    )
+    assert folded_fragment not in chain.lower(), f"the exception chain leaked it: {chain}"
 
 
 def test_a_bad_port_is_a_refusal_and_not_a_crash():
@@ -310,6 +333,23 @@ def test_a_bad_port_is_a_refusal_and_not_a_crash():
     """
     with pytest.raises(VedaError):
         resolve_trading_base_url(paper=True, claimed="https://paper-api.alpaca.markets:bogus")
+
+
+@pytest.mark.parametrize(
+    "claimed",
+    [
+        "https://paper-api.alpaca.markets/V2",
+        "https://paper-api.alpaca.markets/V2/",
+        "HTTPS://PAPER-API.alpaca.markets/v2",
+    ],
+)
+def test_case_is_not_a_second_dialect(claimed):
+    """The suffix strip and the host comparison must see the same case handling in both copies of the rule.
+
+    A review round found ``/V2`` accepted by the loader and refused here -- one input, two answers, which is the
+    drift this change set out to remove arriving through a capital letter nobody thought to test.
+    """
+    assert resolve_trading_base_url(paper=True, claimed=claimed) == PAPER_HOST
 
 
 async def test_the_activities_read_states_that_it_does_not_follow_redirects(

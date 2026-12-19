@@ -12,6 +12,7 @@ import importlib.util
 import json
 import stat
 import sys
+import traceback
 import types
 from pathlib import Path
 
@@ -611,12 +612,18 @@ def test_the_endpoint_a_profile_declares_is_the_one_it_loads_with(tmp_path: Path
         "https://paper-api.alpaca.markets/",
         "https://paper-api.alpaca.markets/v2",
         "https://paper-api.alpaca.markets/v2/",
+        # Case is not a second dialect: an uppercase suffix was the one shape the two copies still disagreed on.
+        "https://paper-api.alpaca.markets/V2",
+        "HTTPS://PAPER-API.alpaca.markets/v2",
+        "https://paper-api.alpaca.markets/V2/",
         "  https://PAPER-API.alpaca.markets/v2  ",
         "https://api.alpaca.markets",
         "https://api.alpaca.markets/v2",
         "http://paper-api.alpaca.markets",
         "https://paper-api.alpaca.markets:8443",
         "https://paper-api.alpaca.markets:bogus",
+        "https://me:pwSECRETPW\uff03@paper-api.alpaca.markets",
+        "https://paper-api.alpaca.markets\uff03frag",
         "https://user:pw@paper-api.alpaca.markets",
         "https://paper-api.alpaca.markets.evil.example",
         "https://evil.example",
@@ -710,6 +717,7 @@ def test_the_two_host_constants_agree_with_the_adapter() -> None:
         # leading token was printed as the offending scheme -- so a pasted secret went straight to the terminal.
         ("FAKE-SECRET-NOT-A-URL", "FAKE-SECRET-NOT-A-URL"),
         ("https://paper-api.alpaca.markets:bogus", "bogus"),
+        ("https://me:pwSECRETPW\uff03@paper-api.alpaca.markets", "pwSECRETPW"),
     ],
 )
 def test_a_rejected_endpoint_does_not_echo_what_was_pasted_into_it(
@@ -733,6 +741,17 @@ def test_a_rejected_endpoint_does_not_echo_what_was_pasted_into_it(
     assert creds.PAPER_BASE_URL in message
     assert secret_fragment not in message, f"the refusal quoted the paste back: {message}"
     assert "weaver:" not in message
+
+    # The chain too, not just the message: a bad port or an invalid netloc leaves the refused text in the
+    # ``ValueError`` this refusal was raised next to, and a traceback prints that even when ``str(exc)`` is clean.
+    chain = "".join(
+        traceback.format_exception(type(refused.value), refused.value, refused.value.__traceback__)
+    )
+    # Case-folded for the same reason as the adapter's copy: the rule lowercases before parsing, so a chained
+    # message carries the value in lower case and a case-sensitive assert would pass beside the leak.
+    assert secret_fragment.lower() not in chain.lower(), (
+        f"the exception chain leaked the paste: {chain}"
+    )
 
 
 def test_enter_accepts_a_mode_written_with_stray_spaces_and_capitals(
