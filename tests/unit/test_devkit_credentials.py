@@ -195,6 +195,53 @@ def test_the_machine_path_refuses_a_profile_the_owner_never_marked_writable(
     assert "CRED-1" in capsys.readouterr().err
 
 
+def test_the_environment_variable_hits_the_same_gate(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The env selection path is proven, not assumed to share the gate.
+
+    ``WEAVER_DEVKIT_PROFILE`` outranks the file's own ``default``, so it is the quietest way for a run to
+    end up on the protected account: nothing in the file changed, and the parent shell did it.
+    """
+    entry = dict(_one_profile()["lane"])
+    entry.pop("devkit_may_trade")
+    path = _write(tmp_path, {"lane": _one_profile()["lane"], "soak": entry}, default="lane")
+    monkeypatch.setenv(creds.PROFILE_ENV_VAR, "soak")
+
+    with pytest.raises(creds.CredentialError) as excinfo:
+        creds.load(None, path)
+    assert "CRED-1" in str(excinfo.value)
+    assert FAKE_SECRET not in str(excinfo.value)
+
+
+def test_a_failed_write_leaves_the_previous_file_intact(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """His one credential file is never truncated in place.
+
+    The file is outside git by the placement rule, so a write that dies halfway is not a recoverable
+    mistake: every key in it would be gone and only he could re-paste them. Writing a temporary file and
+    replacing atomically is the shape the CI driver already uses; this test is the reason it stays that
+    way. It fails on a write-then-truncate implementation, which is what this module did until it existed.
+    """
+    path = _write(tmp_path, {"lane": _one_profile()["lane"]})
+    before = path.read_bytes()
+    _hidden(monkeypatch, FAKE_KEY, "a-different-secret-entirely")
+
+    def explode(*args: object, **kwargs: object) -> None:
+        raise RuntimeError("simulated failure halfway through the write")
+
+    monkeypatch.setattr(creds.json, "dump", explode)
+
+    with pytest.raises(creds.CredentialError):
+        creds.enter("lane", path)
+
+    assert path.read_bytes() == before, "a half-written credential file destroys the only copy"
+    assert not list(path.parent.glob("*.tmp")), (
+        "the temporary file is cleaned up, not left holding values"
+    )
+
+
 def test_the_files_own_default_selects_but_an_explicit_choice_still_wins(tmp_path: Path) -> None:
     path = _write(
         tmp_path,

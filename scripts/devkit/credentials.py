@@ -314,12 +314,25 @@ def enter(profile_name: str, path: str | os.PathLike[str] | None = None) -> Prof
         }
     )
     profiles[profile_name] = entry
-    # Opened with the mode set at creation rather than written then chmod'd: between those two calls a
-    # fresh file would sit at the process umask with values already inside it.
-    with open(source, "w", encoding="utf-8") as handle:
-        os.chmod(source, 0o600)
-        json.dump(data, handle, indent=2)
-        handle.write("\n")
+    # Written to a temporary file at mode 600 and then replaced atomically. Two reasons, both about the
+    # one copy: opening the file itself for writing truncates it before anything can fail, and this file
+    # sits outside git by the placement rule, so a write that dies halfway is not recoverable -- every key
+    # in it would be gone and only the owner could re-paste them. os.open with the mode creates it private
+    # from the first inode, so no value ever sits in a file the group can read. Same shape the CI driver
+    # already uses for its evidence file.
+    temporary = source.with_name(f"{source.name}.tmp")
+    try:
+        descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+            json.dump(data, handle, indent=2)
+            handle.write("\n")
+        os.replace(temporary, source)
+    except Exception as exc:
+        temporary.unlink(missing_ok=True)
+        raise CredentialError(
+            f"could not write {source}: {type(exc).__name__}. The file it would have replaced is left "
+            f"exactly as it was; nothing in it was lost."
+        ) from exc
 
     # Deliberately not ``return load(...)``: load enforces the CRED-1 writability mark, and pasting a
     # pair into a protected account (soak, or a live slot he fills) is something he is allowed to do.
