@@ -24,11 +24,25 @@ is `/d/Projects/lattice/anchor/.weaver/credentials.json` (Windows
 `D:\Projects\lattice\anchor\.weaver\credentials.json`); any other box sets `WEAVER_DEVKIT_CREDENTIALS`.
 `docs/CREDENTIALS_AND_ACCOUNTS.md` owns why this file and not the older two.
 
-| slot | venue | `devkit_may_trade` | what it is |
-| --- | --- | --- | --- |
-| `lane` | `paper` | `true` | the disposable account. CI runs here, and so does any forward evidence run (D-25) |
-| `soak` | `paper` | absent | the account he reads results from. Never an automation target (CRED-1) |
-| `live` | `live` | absent | real money, stored here by his ruling. This tool has no path that spends it |
+Each profile declares two things, and they are different questions. **`venue`** is which exchange the
+account lives on -- only `alpaca` is implemented, and an unknown value is refused, because speaking to
+Alpaca as if it were somewhere else is a wrong conversation with someone's money. **`mode`** is whether
+the money is real -- `paper` or `live`; the word is CRED-6's own ("our own requested mode, labelled as
+ours"), not a new coinage.
+
+| slot | `venue` | `mode` | `devkit_may_trade` | what it is |
+| --- | --- | --- | --- | --- |
+| `lane` | `alpaca` | `paper` | `true` | the disposable account. CI runs here, and so does any forward evidence run (D-25) |
+| `soak` | `alpaca` | `paper` | absent | the account he reads results from. Never an automation target (CRED-1) |
+| `live` | `alpaca` | `live` | absent | real money, stored here by his ruling. This tool has no path that spends it |
+
+**There is no endpoint field, and no URL of any kind, in this file -- deliberately.** The owner asked for
+one, and the answer is that a URL here would have no consumer: nothing in `scripts/devkit` dials anything,
+so the field could only be transcribed wrong and then block a run nobody chose to stop. What you need to
+see is printed instead: `describe()` prints the endpoint actually handed to the readers (a constant,
+`PAPER_BASE_URL`), and a real run's artifact carries the `account_id` the venue read back. And the live
+host is not something this file can reach: what blocks money is `WEAVER_ALLOW_LIVE`, named in
+`docs/CREDENTIALS_AND_ACCOUNTS.md` CRED-7, which nothing in this repository sets.
 
 **The `devkit_may_trade` mark is CRED-1 as a mechanic, not as prose.** Before it existed, "soak is never
 an automation target" lived in a description string the code printed and never read, so
