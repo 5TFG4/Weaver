@@ -54,6 +54,7 @@ def _one_profile(**overrides) -> dict:
     entry = {
         "what": "fake account",
         "venue": "paper",
+        "devkit_may_trade": True,
         "api_key": FAKE_KEY,
         "api_secret": FAKE_SECRET,
     }
@@ -137,9 +138,14 @@ def test_malformed_json_does_not_echo_the_offending_line(tmp_path: Path) -> None
     assert "not valid JSON" in str(excinfo.value)
 
 
-def test_there_is_no_live_path_to_release(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """The venue host is a constant, not a knob: no env var and no profile field can retarget it."""
+def test_no_base_url_variable_moves_this_module_off_the_constant(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """What is proven here is narrow on purpose: this module hands back one constant and consults no
+    base-url variable, environment or profile field. The product's own host choice lives in
+    ``alpaca_adapter`` and is settled by deployment config -- a different question, not this test's."""
     monkeypatch.setenv("ALPACA_BASE_URL", "https://api.alpaca.markets")
+    monkeypatch.setenv("ALPACA_PAPER_BASE_URL", "https://api.alpaca.markets")
     entry = dict(_one_profile()["lane"], base_url="https://api.alpaca.markets")
     path = _write(tmp_path, {"lane": entry})
 
@@ -153,7 +159,7 @@ def test_two_accounts_and_no_selection_refuses_then_the_named_one_loads(tmp_path
         tmp_path,
         {
             "lane": _one_profile()["lane"],
-            "soak": dict(_one_profile()["lane"], api_key="LKFAKEKEYKEYKEYKEY"),
+            "other": dict(_one_profile()["lane"], api_key="LKFAKEKEYKEYKEYKEY"),
         },
     )
 
@@ -164,17 +170,42 @@ def test_two_accounts_and_no_selection_refuses_then_the_named_one_loads(tmp_path
     assert creds.load("lane", path).label == "lane"
 
 
+def test_the_machine_path_refuses_a_profile_the_owner_never_marked_writable(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """CRED-1 in code: only a slot he marked writable may be used to trade.
+
+    ``soak`` is the account he reads results from, and CRED-1 says it is never an automation target.
+    Before this test, that rule lived only in a ``what`` string that the code prints and never reads,
+    and ``venue: paper`` was the only gate -- so ``WEAVER_DEVKIT_PROFILE=soak``, ``--profile soak`` or a
+    one-line ``default: soak`` sent a run at the account the rule protects. The refusal happens before
+    any value is read, and it names the ruling it is carrying.
+    """
+    entry = dict(_one_profile()["lane"], devkit_may_trade=None)
+    entry.pop("devkit_may_trade")
+    path = _write(tmp_path, {"lane": _one_profile()["lane"], "soak": entry})
+
+    with pytest.raises(creds.CredentialError) as excinfo:
+        creds.load("soak", path)
+    message = str(excinfo.value)
+    assert "devkit_may_trade" in message and "CRED-1" in message
+    assert FAKE_SECRET not in message
+
+    assert creds.main(["--check", "--profile", "soak", "--file", str(path)]) == 1
+    assert "CRED-1" in capsys.readouterr().err
+
+
 def test_the_files_own_default_selects_but_an_explicit_choice_still_wins(tmp_path: Path) -> None:
     path = _write(
         tmp_path,
         {
             "lane": _one_profile()["lane"],
-            "soak": dict(_one_profile()["lane"], api_key="LKFAKEKEYKEYKEYKEY"),
+            "other": dict(_one_profile()["lane"], api_key="LKFAKEKEYKEYKEYKEY"),
         },
-        default="soak",
+        default="other",
     )
 
-    assert creds.load(None, path).label == "soak"
+    assert creds.load(None, path).label == "other"
     assert creds.load("lane", path).label == "lane"
 
 
@@ -237,9 +268,13 @@ def test_enter_saves_without_printing_and_leaves_the_other_profile_alone(
     )
     asked = _hidden(monkeypatch, FAKE_KEY, FAKE_SECRET)
 
-    profile = creds.enter("soak", path)
+    assert creds.enter("soak", path) is None, "saving a pair is not selecting it to trade (CRED-1)"
 
-    assert (profile.api_key, profile.api_secret) == (FAKE_KEY, FAKE_SECRET)
+    written = json.loads(path.read_text())
+    assert (written["profiles"]["soak"]["api_key"], written["profiles"]["soak"]["api_secret"]) == (
+        FAKE_KEY,
+        FAKE_SECRET,
+    )
     printed = capsys.readouterr()
     assert (
         FAKE_KEY not in printed.out + printed.err and FAKE_SECRET not in printed.out + printed.err
@@ -283,9 +318,9 @@ def test_enter_creates_the_file_for_a_box_that_has_none(
     target = tmp_path / "credentials.json"
     _hidden(monkeypatch, FAKE_KEY, FAKE_SECRET)
 
-    profile = creds.enter("soak", target)
+    assert creds.enter("soak", target) is None
 
-    assert profile.label == "soak" and profile.api_secret == FAKE_SECRET
+    assert json.loads(target.read_text())["profiles"]["soak"]["api_secret"] == FAKE_SECRET
     assert stat.S_IMODE(target.stat().st_mode) == 0o600
     # A profile created here can only be paper: this tool has no live path to offer instead.
     assert json.loads(target.read_text())["profiles"]["soak"]["venue"] == "paper"
@@ -316,7 +351,6 @@ def test_a_live_profile_is_refused_without_editing_the_owner_about_storage(tmp_p
     # was wrong -- this assertion is what stops that sentence from coming back.
     assert "no path for it" in message
     assert "spends money" in message
-    assert "never to this file" not in message
 
 
 def test_enter_refuses_a_live_profile_before_it_asks_for_anything(

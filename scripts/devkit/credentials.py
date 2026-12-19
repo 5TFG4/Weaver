@@ -19,6 +19,12 @@ The contract, from the reviewer ruling of 2026-12-18:
     environment. It has proven nothing about the key's nature -- CRED-6 records that the venue cannot
     answer that question -- so the profile label is intent and the venue's account read-back is the
     evidence.
+
+    Scoped honestly, because the sentence above is about this module only: the product does have a
+    real-money path -- ``src/veda/adapters/alpaca_adapter.py`` carries a live URL constant chosen by a
+    ``paper=`` flag and selected by deployment configuration -- and nothing this box starts reaches it.
+    Storing a real-money pair in the credential file is the owner's arrangement (2026-12-19); trading it
+    is not a capability anything under ``scripts/devkit`` has.
 """
 
 from __future__ import annotations
@@ -224,6 +230,19 @@ def load(profile: str | None = None, path: str | os.PathLike[str] | None = None)
 
     venue = _require_paper_venue(name, entry, source)
 
+    # CRED-1 as a mechanic, not as prose: "the soak account is never an automation target" lived in the
+    # ``what`` string, which this module prints and never reads, so ``--profile soak``,
+    # ``WEAVER_DEVKIT_PROFILE=soak`` or a one-line ``default: soak`` could send a run at the account the
+    # ruling protects. Only a slot he marked writable may reach a trading path, and the absence of the
+    # mark is the refusal -- a value has to be typed by a human who meant it.
+    if entry.get("devkit_may_trade") is not True:
+        raise CredentialError(
+            f'profile {name!r} in {source} is not marked "devkit_may_trade": true, so nothing here may '
+            f"trade it. That mark is CRED-1's mechanical carrier: destructive automation runs on the "
+            f"disposable account only, and the soak account is never an automation target. Write the mark "
+            f"into a profile only when the owner rules that this slot may place orders."
+        )
+
     blank = [
         field for field in ("api_key", "api_secret") if not str(entry.get(field) or "").strip()
     ]
@@ -295,9 +314,28 @@ def enter(profile_name: str, path: str | os.PathLike[str] | None = None) -> Prof
         }
     )
     profiles[profile_name] = entry
-    source.write_text(json.dumps(data, indent=2) + "\n")
-    os.chmod(source, 0o600)
-    return load(profile_name, source)
+    # Opened with the mode set at creation rather than written then chmod'd: between those two calls a
+    # fresh file would sit at the process umask with values already inside it.
+    with open(source, "w", encoding="utf-8") as handle:
+        os.chmod(source, 0o600)
+        json.dump(data, handle, indent=2)
+        handle.write("\n")
+
+    # Deliberately not ``return load(...)``: load enforces the CRED-1 writability mark, and pasting a
+    # pair into a protected account (soak, or a live slot he fills) is something he is allowed to do.
+    # Saving a value and selecting it to trade with are different acts.
+    print(f"  saved into {source} (mode 600); other profiles in the file are untouched")
+    venue = str(entry.get("venue") or "").strip().lower() or "paper"
+    print(
+        f"  profile {profile_name!r} venue {venue}; a new profile is created as paper -- edit the"
+    )
+    print("  venue field yourself if this account is something else")
+    if entry.get("devkit_may_trade") is not True:
+        print(
+            f'  note: {profile_name!r} is not marked "devkit_may_trade": true, so nothing here can '
+            f"trade it (CRED-1)"
+        )
+    return None
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -318,14 +356,15 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     try:
-        profile = enter(args.enter, args.file) if args.enter else load(args.profile, args.file)
+        if args.enter:
+            enter(args.enter, args.file)
+            return 0
+        profile = load(args.profile, args.file)
     except CredentialError as exc:
         print(f"refusing to run: {exc}", file=sys.stderr)
         return 1
 
     print(profile.describe())
-    if args.enter:
-        print(f"  saved into {profile.source} (mode 600); other profiles in the file are untouched")
     if profile.description:
         print(f"  what it is for: {profile.description}")
     print(
