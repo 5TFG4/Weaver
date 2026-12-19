@@ -1,0 +1,376 @@
+"""The credential reader refuses in every way that could otherwise end in a wrong account.
+
+Fake values only -- no real credential and no order is involved anywhere here. Reviewer ruling of
+2026-12-18 set this bar: missing field, empty field, a stale value inherited from the parent
+environment, a group-readable file, a log that must stay clean, and the absence of a live path. Each
+one is a case below, and each case asserts on what the code actually holds rather than on a copy of it.
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import stat
+import sys
+import types
+from pathlib import Path
+
+import pytest
+
+REPO = Path(__file__).resolve().parents[2]
+SCRIPT = REPO / "scripts" / "devkit" / "credentials.py"
+
+FAKE_KEY = "PKFAKEKEYKEYKEYKEY"
+FAKE_SECRET = "sfaKEsecRETsecRETsecRET"
+
+
+def _load_module() -> types.ModuleType:
+    spec = importlib.util.spec_from_file_location("devkit_credentials", SCRIPT)
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    # Registered before exec: the module defines a dataclass, and dataclasses resolves string
+    # annotations through sys.modules[cls.__module__], which is None for a module nothing imported.
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+creds = _load_module()
+
+
+def _write(
+    tmp_path: Path, profiles: dict, *, mode: int = 0o600, default: str | None = None
+) -> Path:
+    body: dict = {"profiles": profiles}
+    if default is not None:
+        body["default"] = default
+    path = tmp_path / "credentials.json"
+    path.write_text(json.dumps(body, indent=2))
+    path.chmod(mode)
+    return path
+
+
+def _one_profile(**overrides) -> dict:
+    entry = {"what": "fake account", "api_key": FAKE_KEY, "api_secret": FAKE_SECRET}
+    entry.update(overrides)
+    return {"lane": entry}
+
+
+def test_missing_file_names_the_file_and_the_template(tmp_path: Path) -> None:
+    missing = tmp_path / "nothing.json"
+    with pytest.raises(creds.CredentialError) as excinfo:
+        creds.load("lane", missing)
+    message = str(excinfo.value)
+    assert "nothing.json" in message
+    assert "credentials.example.json" in message, "the refusal has to say how to create the file"
+
+
+def test_group_readable_file_is_refused(tmp_path: Path) -> None:
+    path = _write(tmp_path, _one_profile(), mode=0o644)
+    with pytest.raises(creds.CredentialError) as excinfo:
+        creds.load("lane", path)
+    assert "644" in str(excinfo.value)
+    assert "chmod 600" in str(excinfo.value)
+
+
+def test_empty_value_is_refused_and_names_the_field(tmp_path: Path) -> None:
+    path = _write(tmp_path, _one_profile(api_secret="   "))
+    with pytest.raises(creds.CredentialError) as excinfo:
+        creds.load("lane", path)
+    assert "api_secret" in str(excinfo.value)
+    assert "lane" in str(excinfo.value)
+
+
+def test_unknown_profile_lists_the_configured_ones(tmp_path: Path) -> None:
+    path = _write(tmp_path, {"lane": _one_profile()["lane"], "soak": dict(_one_profile()["lane"])})
+    with pytest.raises(creds.CredentialError) as excinfo:
+        creds.load("trading", path)
+    message = str(excinfo.value)
+    assert "lane" in message and "soak" in message
+
+
+def test_a_value_inherited_from_the_environment_is_never_used(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A stale export must not be able to impersonate a configured account."""
+    monkeypatch.setenv(creds.ENV_KEY, "SENTINEL-FROM-PARENT-SHELL")
+    monkeypatch.setenv(creds.ENV_SECRET, "SENTINEL-FROM-PARENT-SHELL")
+    path = _write(tmp_path, _one_profile())
+
+    profile = creds.load("lane", path)
+
+    assert profile.api_key == FAKE_KEY
+    assert profile.api_secret == FAKE_SECRET
+    assert "SENTINEL" not in (profile.api_key + profile.api_secret)
+
+
+def test_describe_reports_lengths_and_never_a_value(tmp_path: Path) -> None:
+    path = _write(tmp_path, _one_profile())
+    profile = creds.load("lane", path)
+
+    line = profile.describe()
+
+    assert FAKE_KEY not in line and FAKE_SECRET not in line
+    assert f"{len(FAKE_KEY)} bytes" in line
+    assert f"{len(FAKE_SECRET)} bytes" in line
+    assert "lane" in line
+    # CRED-7: the human's label leads, so a log says which account a run meant before it says anything
+    # about size -- and the venue read-back, not this text, is what proves which one answered.
+    assert line.startswith("profile lane (fake account)")
+
+
+def test_malformed_json_does_not_echo_the_offending_line(tmp_path: Path) -> None:
+    path = tmp_path / "credentials.json"
+    path.write_text('{"profiles": {"lane": {"api_key": "' + FAKE_KEY + '"}')
+    path.chmod(0o600)
+
+    with pytest.raises(creds.CredentialError) as excinfo:
+        creds.load("lane", path)
+
+    assert FAKE_KEY not in str(excinfo.value)
+    assert "not valid JSON" in str(excinfo.value)
+
+
+def test_there_is_no_live_path_to_release(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The venue host is a constant, not a knob: no env var and no profile field can retarget it."""
+    monkeypatch.setenv("ALPACA_BASE_URL", "https://api.alpaca.markets")
+    entry = dict(_one_profile()["lane"], base_url="https://api.alpaca.markets")
+    path = _write(tmp_path, {"lane": entry})
+
+    profile = creds.load("lane", path)
+
+    assert profile.base_url == creds.PAPER_BASE_URL == "https://paper-api.alpaca.markets"
+
+
+def test_two_accounts_and_no_selection_refuses_then_the_named_one_loads(tmp_path: Path) -> None:
+    path = _write(
+        tmp_path,
+        {
+            "lane": _one_profile()["lane"],
+            "soak": dict(_one_profile()["lane"], api_key="LKFAKEKEYKEYKEYKEY"),
+        },
+    )
+
+    with pytest.raises(creds.CredentialError) as excinfo:
+        creds.load(None, path)
+    assert "more than one" in str(excinfo.value)
+
+    assert creds.load("lane", path).label == "lane"
+
+
+def test_the_files_own_default_selects_but_an_explicit_choice_still_wins(tmp_path: Path) -> None:
+    path = _write(
+        tmp_path,
+        {
+            "lane": _one_profile()["lane"],
+            "soak": dict(_one_profile()["lane"], api_key="LKFAKEKEYKEYKEYKEY"),
+        },
+        default="soak",
+    )
+
+    assert creds.load(None, path).label == "soak"
+    assert creds.load("lane", path).label == "lane"
+
+
+def test_check_mode_exits_nonzero_on_refusal_and_prints_nothing_secret(
+    tmp_path: Path, capsys
+) -> None:
+    path = _write(tmp_path, _one_profile(api_key=""))
+    assert creds.main(["--profile", "lane", "--file", str(path)]) == 1
+    assert FAKE_SECRET not in capsys.readouterr().out
+
+    path = _write(tmp_path, _one_profile())
+    assert creds.main(["--profile", "lane", "--file", str(path)]) == 0
+    out = capsys.readouterr().out
+    assert FAKE_KEY not in out and FAKE_SECRET not in out
+    assert "profile lane" in out
+
+
+def test_apply_to_environ_feeds_the_readers_that_already_look_these_names_up(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import os
+
+    monkeypatch.delenv(creds.ENV_KEY, raising=False)
+    monkeypatch.delenv(creds.ENV_SECRET, raising=False)
+    path = _write(tmp_path, _one_profile())
+
+    creds.apply_to_environ(creds.load("lane", path))
+
+    assert os.environ[creds.ENV_KEY] == FAKE_KEY
+    assert os.environ[creds.ENV_SECRET] == FAKE_SECRET
+
+
+# -- the paste-in path: this box has no editor, so entering a profile has to be the input method --
+
+
+def _hidden(monkeypatch: pytest.MonkeyPatch, *answers: str) -> list[str]:
+    """Answer the hidden prompts with canned values, and collect the prompt text so a test can read it."""
+    monkeypatch.setattr(creds.sys.stdin, "isatty", lambda: True)
+    queue = iter(answers)
+    asked: list[str] = []
+
+    def fake_getpass(prompt: str = "") -> str:
+        asked.append(prompt)
+        return next(queue)
+
+    monkeypatch.setattr(creds.getpass, "getpass", fake_getpass)
+    return asked
+
+
+def test_enter_saves_without_printing_and_leaves_the_other_profile_alone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    path = _write(
+        tmp_path,
+        {
+            "soak": _one_profile(api_key="", api_secret="")["lane"],
+            "lane": dict(_one_profile()["lane"], api_key="LKOTHERKEYHERE"),
+        },
+        default="lane",
+    )
+    asked = _hidden(monkeypatch, FAKE_KEY, FAKE_SECRET)
+
+    profile = creds.enter("soak", path)
+
+    assert (profile.api_key, profile.api_secret) == (FAKE_KEY, FAKE_SECRET)
+    printed = capsys.readouterr()
+    assert (
+        FAKE_KEY not in printed.out + printed.err and FAKE_SECRET not in printed.out + printed.err
+    )
+    saved = json.loads(path.read_text())
+    assert saved["profiles"]["lane"]["api_key"] == "LKOTHERKEYHERE"
+    assert saved["default"] == "lane", "entering one profile must not decide which one a run uses"
+    assert FAKE_KEY not in "".join(asked) and FAKE_SECRET not in "".join(asked)
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+
+
+def test_an_empty_paste_leaves_a_working_pair_exactly_as_it_was(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = _write(tmp_path, _one_profile())
+    before = path.read_bytes()
+    _hidden(monkeypatch, "   ", "   ")
+
+    with pytest.raises(creds.CredentialError):
+        creds.enter("lane", path)
+
+    assert path.read_bytes() == before
+
+
+def test_enter_refuses_when_it_is_not_running_in_a_terminal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = _write(tmp_path, _one_profile())
+    monkeypatch.setattr(creds.sys.stdin, "isatty", lambda: False)
+
+    with pytest.raises(creds.CredentialError) as excinfo:
+        creds.enter("lane", path)
+
+    assert "terminal" in str(excinfo.value)
+    assert json.loads(path.read_text())["profiles"]["lane"]["api_key"] == FAKE_KEY
+
+
+def test_enter_creates_the_file_for_a_box_that_has_none(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    target = tmp_path / "credentials.json"
+    _hidden(monkeypatch, FAKE_KEY, FAKE_SECRET)
+
+    profile = creds.enter("soak", target)
+
+    assert profile.label == "soak" and profile.api_secret == FAKE_SECRET
+    assert stat.S_IMODE(target.stat().st_mode) == 0o600
+
+
+# -- placement: the whole rule is "we never commit the value", so the code has to be able to refuse it --
+
+
+class _Done:
+    def __init__(self, returncode: int, stdout: str = "") -> None:
+        self.returncode = returncode
+        self.stdout = stdout
+
+
+def _git(
+    monkeypatch: pytest.MonkeyPatch, *, top: int, top_out: str = "", ignored: int = 0
+) -> list[str]:
+    seen: list[str] = []
+
+    def fake_run(cmd, **kwargs):
+        seen.append(cmd[1])
+        if cmd[1] == "rev-parse":
+            return _Done(top, top_out)
+        return _Done(ignored)
+
+    monkeypatch.setattr(creds.subprocess, "run", fake_run)
+    return seen
+
+
+@pytest.fixture(autouse=True)
+def _outside_any_repository(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Placement is "no working tree" unless a test below says otherwise.
+
+    Without this, whether the suite passes would depend on where the test runner happened to put tmp_path.
+    """
+    _git(monkeypatch, top=1)
+
+
+def test_a_credential_file_git_could_commit_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = _write(tmp_path, _one_profile())
+    seen = _git(monkeypatch, top=0, top_out="/repo\n", ignored=1)
+
+    with pytest.raises(creds.CredentialError) as excinfo:
+        creds.load("lane", path)
+
+    assert "/repo" in str(excinfo.value)
+    assert ".gitignore" in str(excinfo.value)
+    assert seen == ["rev-parse", "check-ignore"]
+
+
+def test_a_path_git_declares_ignored_is_allowed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = _write(tmp_path, _one_profile())
+    _git(monkeypatch, top=0, top_out="/repo\n", ignored=0)
+
+    assert creds.load("lane", path).label == "lane"
+
+
+def test_outside_a_working_tree_there_is_nothing_to_ignore_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = _write(tmp_path, _one_profile())
+    seen = _git(monkeypatch, top=1)
+
+    assert creds.load("lane", path).label == "lane"
+    assert seen == ["rev-parse"]
+
+
+def test_enter_refuses_before_writing_into_a_committable_place(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    target = tmp_path / "nested" / "credentials.json"
+    _git(monkeypatch, top=0, top_out="/repo\n", ignored=1)
+    _hidden(monkeypatch, FAKE_KEY, FAKE_SECRET)
+
+    with pytest.raises(creds.CredentialError):
+        creds.enter("lane", target)
+
+    assert not target.exists(), "the refusal must happen before the value lands anywhere"
+
+
+def test_a_box_without_git_is_allowed_but_says_the_check_did_not_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    path = _write(tmp_path, _one_profile())
+
+    def boom(*args, **kwargs):
+        raise FileNotFoundError("git")
+
+    monkeypatch.setattr(creds.subprocess, "run", boom)
+
+    assert creds.load("lane", path).label == "lane"
+    assert "git not found" in capsys.readouterr().out
