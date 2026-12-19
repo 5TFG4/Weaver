@@ -89,11 +89,19 @@ class AlpacaConfig(BaseSettings):
     # API endpoints
     live_base_url: str = Field(
         default="https://api.alpaca.markets",
-        description="Live API base URL",
+        description=(
+            "Live trading origin. Read by the adapter (since docs/ENDPOINT_OVERRIDE_PLAN.md R1): normalised, then "
+            "refused unless it is the venue's own live trading host. The historical data host is not configurable "
+            "here and stays a constant."
+        ),
     )
     paper_base_url: str = Field(
         default="https://paper-api.alpaca.markets",
-        description="Paper API base URL",
+        description=(
+            "Paper trading origin. Read by the adapter (since docs/ENDPOINT_OVERRIDE_PLAN.md R1): normalised, then "
+            "refused unless it is the venue's own paper trading host. The historical data host is not configurable "
+            "here and stays a constant."
+        ),
     )
 
     def get_credentials(self, mode: Literal["live", "paper"]) -> AlpacaCredentials:

@@ -34,6 +34,9 @@ def create_alpaca_adapter(credentials: AlpacaCredentials) -> AlpacaAdapter:
         api_key=credentials.api_key,
         api_secret=credentials.api_secret,
         paper=credentials.is_paper,
+        # The line F-8 named: this argument used to be dropped, which made the documented switch decorative. The
+        # adapter normalises it and refuses anything outside the money class `paper` declares.
+        base_url=credentials.base_url,
     )
 
 

@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import importlib.util
 import subprocess
+import sys
 import types
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -961,3 +962,94 @@ class TestAnExportNeverDestroysAGoodReading:
             "way to lose evidence"
         )
         assert not (tmp_path / f"{name}.csv.tmp").exists(), "the staging file was left behind"
+
+
+# --------------------------------------------------------------------------------------
+# The venue note (docs/ENDPOINT_OVERRIDE_PLAN.md §4.6). Two revisions of this line were wrong
+# in two different directions: one printed the raw environment value, one reached for an adapter
+# import that cannot resolve when this file runs as a script and so printed a fallback on every
+# real run. These tests are the reason the third version can be trusted.
+# --------------------------------------------------------------------------------------
+
+
+def test_the_venue_note_prints_the_configured_origin_and_strips_the_version_suffix(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    module = _load_soak(monkeypatch)
+    monkeypatch.setenv("ALPACA_PAPER_BASE_URL", "https://paper-api.alpaca.markets/v2")
+
+    assert (
+        module._venue_note() == "https://paper-api.alpaca.markets (configured origin, paper mode)"
+    )
+
+
+def test_the_venue_note_names_the_default_when_nothing_is_configured(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    module = _load_soak(monkeypatch)
+    monkeypatch.delenv("ALPACA_PAPER_BASE_URL", raising=False)
+
+    assert module._venue_note() == "https://paper-api.alpaca.markets (default origin, paper mode)"
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "https://weaver:hunter2sup3r@paper-api.alpaca.markets",
+        "https://paper-api.alpaca.markets?token=QUERY-SECRET-VALUE",
+        "https://paper-api.alpaca.markets/SECRET-PATH",
+        "https://paper-api.alpaca.markets:8443",
+        "https://evil.example",
+        "FAKE-SECRET-NOT-A-URL",
+    ],
+)
+def test_the_venue_note_refuses_what_the_run_refuses_and_never_prints_it(
+    monkeypatch: pytest.MonkeyPatch, value: str
+) -> None:
+    """A note more permissive than the code it describes is the decorative-field mistake one file over.
+
+    The shapes below are the ones `resolve_trading_base_url` refuses, and this test fails if the note grows a
+    softer rule of its own -- which is what the second revision of this line did while accepting a userinfo and a
+    query. A run summary is a log, so nothing refused may be quoted back into it.
+    """
+    module = _load_soak(monkeypatch)
+    monkeypatch.setenv("ALPACA_PAPER_BASE_URL", value)
+
+    note = module._venue_note()
+    for fragment in (
+        "hunter2sup3r",
+        "QUERY-SECRET-VALUE",
+        "SECRET-PATH",
+        "evil.example",
+        "FAKE-SECRET",
+    ):
+        assert fragment not in note, f"the note quoted the value back: {note}"
+    assert "R2" in note, "the note stopped saying which rule refused it"
+
+
+def test_the_venue_note_resolves_without_being_told_the_repository_layout() -> None:
+    """The bug the review found: run as a script, this file cannot ``import veda``.
+
+    The workflow executes ``python scripts/ci/paper_soak.py``, where ``sys.path[0]`` is ``scripts/ci`` and neither
+    ``veda`` nor ``src`` is importable from there. This spawns a real interpreter from that directory with a
+    stripped environment and asks it the one question the note answers, so the assertion is about the file as
+    deployed rather than about the module as pytest imports it.
+    """
+    probe = (
+        "import importlib.util as u; "
+        f"spec = u.spec_from_file_location('ps', {str(SCRIPT)!r}); "
+        "m = u.module_from_spec(spec); spec.loader.exec_module(m); "
+        "print(m._venue_note())"
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", probe],
+        cwd=str(SCRIPT.parent),
+        capture_output=True,
+        text=True,
+        env={"PATH": "/usr/bin:/bin", "API_TOKEN": "x"},
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr[-400:]
+    assert "https://paper-api.alpaca.markets (default origin, paper mode)" in result.stdout, (
+        result.stdout
+    )

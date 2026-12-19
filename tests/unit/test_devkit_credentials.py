@@ -12,6 +12,7 @@ import importlib.util
 import json
 import stat
 import sys
+import traceback
 import types
 from pathlib import Path
 
@@ -581,6 +582,101 @@ def test_a_trailing_slash_on_the_endpoint_is_the_same_host(tmp_path: Path) -> No
     assert creds.load("lane", path).venue == "alpaca"
 
 
+def test_the_suffix_the_venues_own_examples_teach_loads_and_dials_the_bare_host(
+    tmp_path: Path,
+) -> None:
+    """The owner's paste has to work. This is the test his complaint about the first version produced.
+
+    ``https://paper-api.alpaca.markets/v2`` is what Alpaca's own documentation writes, and the first version of
+    this field refused it because it compared against a bare constant. The suffix is now removed rather than
+    refused -- and the loaded profile carries the origin the trading code will dial, not the string from the file,
+    because both consumers append their own ``v2``.
+    """
+    path = _write(tmp_path, _one_profile(endpoint="https://paper-api.alpaca.markets/v2"))
+
+    profile = creds.load("lane", path)
+    assert profile.base_url == "https://paper-api.alpaca.markets"
+
+
+def test_the_endpoint_a_profile_declares_is_the_one_it_loads_with(tmp_path: Path) -> None:
+    """Before this change ``base_url`` was a constant regardless of the file, so the field could not matter."""
+    path = _write(tmp_path, _one_profile(endpoint="https://paper-api.alpaca.markets"))
+
+    assert creds.load("lane", path).base_url == creds.PAPER_BASE_URL
+
+
+@pytest.mark.parametrize(
+    "claimed",
+    [
+        "https://paper-api.alpaca.markets",
+        "https://paper-api.alpaca.markets/",
+        "https://paper-api.alpaca.markets/v2",
+        "https://paper-api.alpaca.markets/v2/",
+        # Case is not a second dialect: an uppercase suffix was the one shape the two copies still disagreed on.
+        "https://paper-api.alpaca.markets/V2",
+        "HTTPS://PAPER-API.alpaca.markets/v2",
+        "https://paper-api.alpaca.markets/V2/",
+        "  https://PAPER-API.alpaca.markets/v2  ",
+        "https://api.alpaca.markets",
+        "https://api.alpaca.markets/v2",
+        "http://paper-api.alpaca.markets",
+        "https://paper-api.alpaca.markets:8443",
+        "https://paper-api.alpaca.markets:bogus",
+        "https://me:pwSECRETPW\uff03@paper-api.alpaca.markets",
+        "https://paper-api.alpaca.markets\uff03frag",
+        "https://user:pw@paper-api.alpaca.markets",
+        "https://paper-api.alpaca.markets.evil.example",
+        "https://evil.example",
+        "https://paper-api.alpaca.markets/SECRET-PATH",
+        "https://paper-api.alpaca.markets/v2/v2",
+        "https://paper-api.alpaca.markets/v2?token=QUERY-SECRET-VALUE",
+        "https://paper-api.alpaca.markets#frag",
+        "not-a-url",
+        "FAKE-SECRET-NOT-A-URL",
+    ],
+)
+def test_the_loader_and_the_adapter_agree_on_every_endpoint_shape(claimed: str) -> None:
+    """Two implementations of one rule, kept equal by measurement rather than by hope.
+
+    The loader cannot import ``src`` -- it reads keys on a box where the service's dependencies are not installed
+    -- so the rule is written twice. Every shape either both accept, returning the same origin, or both refuse.
+    This is the test that makes the duplication survivable; without it the two drift and the file stops meaning
+    what the trading code does.
+
+    The shapes below are not decorative padding. The first version of this pin passed while the loader hand-split
+    the string and discarded the remainder: it accepted a path, a query, a fragment and a doubled ``/v2`` that the
+    adapter refused, and a review round had to find that. The diagnostic is assembled from verdict strings
+    computed before the assert for the same reason -- an earlier revision named variables that were never assigned
+    on the branch that raised, so the failure most worth reading crashed while formatting.
+    """
+    from src.veda.adapters.alpaca_adapter import TradingEndpointRefused, resolve_trading_base_url
+
+    for money_mode in ("paper", "live"):
+        expected = creds.MODE_BASE_URL[money_mode]
+        paper = money_mode == "paper"
+
+        try:
+            loader_verdict = f"accept {creds.normalise_trading_endpoint('lane', claimed, Path('test'), money_mode)}"
+        except creds.CredentialError:
+            loader_verdict = "refuse"
+
+        try:
+            adapter_verdict = f"accept {resolve_trading_base_url(paper=paper, claimed=claimed)}"
+        except TradingEndpointRefused:
+            adapter_verdict = "refuse"
+
+        assert loader_verdict == adapter_verdict, (
+            f"{claimed!r} as {money_mode}: loader said {loader_verdict}, adapter said {adapter_verdict}"
+        )
+        if loader_verdict == f"accept {expected}":
+            # Round trip: a value the rule accepts has to still be accepted after the rule has rewritten it, or
+            # the normalised value stored in the file would be one the next load refuses.
+            assert (
+                creds.normalise_trading_endpoint("lane", expected, Path("test"), money_mode)
+                == expected
+            )
+
+
 def test_a_plain_http_endpoint_is_refused_because_a_key_would_travel_unencrypted(
     tmp_path: Path,
 ) -> None:
@@ -610,27 +706,52 @@ def test_the_two_host_constants_agree_with_the_adapter() -> None:
     }
 
 
-def test_a_rejected_endpoint_does_not_echo_what_was_pasted_into_it(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    "claimed,secret_fragment",
+    [
+        ("https://weaver:hunter2sup3rsecret@paper-api.alpaca.markets", "hunter2sup3rsecret"),
+        ("https://paper-api.alpaca.markets/SECRET-PATH", "SECRET-PATH"),
+        ("https://paper-api.alpaca.markets/v2/v2", "/v2/v2"),
+        ("https://paper-api.alpaca.markets?token=QUERY-SECRET-VALUE", "QUERY-SECRET-VALUE"),
+        # The case a review round found in the second version: with no ``://`` in the paste, the hand-split string's
+        # leading token was printed as the offending scheme -- so a pasted secret went straight to the terminal.
+        ("FAKE-SECRET-NOT-A-URL", "FAKE-SECRET-NOT-A-URL"),
+        ("https://paper-api.alpaca.markets:bogus", "bogus"),
+        ("https://me:pwSECRETPW\uff03@paper-api.alpaca.markets", "pwSECRETPW"),
+    ],
+)
+def test_a_rejected_endpoint_does_not_echo_what_was_pasted_into_it(
+    tmp_path: Path, claimed: str, secret_fragment: str
+) -> None:
     """A refusal about a host prints the host we expected, never the string that arrived.
 
     The field is untrusted input the moment it is in the file, and a URL is a place people put credentials:
     ``https://user:hunter2@host`` is ordinary URL syntax. The CLI prints this refusal to stderr, so
     echoing the claim would move a secret out of a 600 file and into a terminal scrollback, a CI log, or
-    the agent's context -- the line this module already draws by printing lengths instead of values. The
-    first version of the guard echoed it verbatim, and the review round on PR #93 reproduced that.
+    the agent's context -- the line this module already draws by printing lengths instead of values. Two versions
+    of this guard have echoed a piece of the claim anyway (PR #93: the whole value; PR #97: the leading token,
+    whenever the paste had no scheme), which is why this is a table now rather than one case.
     """
-    path = _write(
-        tmp_path,
-        _one_profile(endpoint="https://weaver:hunter2sup3rsecret@paper-api.alpaca.markets"),
-    )
+    path = _write(tmp_path, _one_profile(endpoint=claimed))
 
     with pytest.raises(creds.CredentialError) as refused:
         creds.load("lane", path)
 
     message = str(refused.value)
     assert creds.PAPER_BASE_URL in message
-    assert "hunter2sup3rsecret" not in message
+    assert secret_fragment not in message, f"the refusal quoted the paste back: {message}"
     assert "weaver:" not in message
+
+    # The chain too, not just the message: a bad port or an invalid netloc leaves the refused text in the
+    # ``ValueError`` this refusal was raised next to, and a traceback prints that even when ``str(exc)`` is clean.
+    chain = "".join(
+        traceback.format_exception(type(refused.value), refused.value, refused.value.__traceback__)
+    )
+    # Case-folded for the same reason as the adapter's copy: the rule lowercases before parsing, so a chained
+    # message carries the value in lower case and a case-sensitive assert would pass beside the leak.
+    assert secret_fragment.lower() not in chain.lower(), (
+        f"the exception chain leaked the paste: {chain}"
+    )
 
 
 def test_enter_accepts_a_mode_written_with_stray_spaces_and_capitals(
