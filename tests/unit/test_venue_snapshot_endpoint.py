@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import subprocess
 import sys
 import types
 from pathlib import Path
@@ -107,3 +108,30 @@ def test_the_rig_refuses_a_live_host_before_constructing_a_client(
         _run(monkeypatch, module)
     assert "TradingEndpointRefused" in type(refused.value).__name__
     assert calls == [], "a client was built for a host that was supposed to be refused"
+
+
+def test_the_rig_resolves_its_origin_when_run_as_a_script_from_its_own_directory() -> None:
+    """The import behaviour this file cannot see from inside pytest, found by the same defect next door.
+
+    `docs/ENDPOINT_OVERRIDE_PLAN.md` §4.5 has the rig share the resolver, and the review round on this PR found a
+    sibling script whose share did not resolve when the file was *executed* -- `sys.path[0]` is `scripts/ci`, not
+    the repository root, while pytest has the root in its own path and cannot tell the difference. This spawns a
+    real interpreter from that directory with a stripped environment and asks the rig's own module what it resolved,
+    which is the assertion that would have caught it.
+    """
+    probe = (
+        "import importlib.util as u; "
+        f"spec = u.spec_from_file_location('vs', {str(SCRIPT)!r}); "
+        "m = u.module_from_spec(spec); spec.loader.exec_module(m); "
+        "print('RESOLVED', m.resolve_trading_base_url(paper=True, claimed=None))"
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", probe],
+        cwd=str(SCRIPT.parent),
+        capture_output=True,
+        text=True,
+        env={"PATH": "/usr/bin:/bin"},
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr[-400:]
+    assert f"RESOLVED {PAPER_HOST}" in result.stdout, result.stdout
