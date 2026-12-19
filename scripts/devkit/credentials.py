@@ -38,6 +38,7 @@ import subprocess
 import sys
 from dataclasses import dataclass
 from pathlib import Path
+from urllib.parse import urlsplit
 
 PAPER_BASE_URL = "https://paper-api.alpaca.markets"
 #: The host a ``live`` profile would be aimed at. Copied rather than imported, because this file has to run
@@ -198,7 +199,7 @@ def _require_known_venue(name: str, entry: dict, source: Path) -> str:
     This check has a consumer, and that is the test every field in this file has to pass: an unknown value
     changes what the run believes it is talking to, so refusing it changes what the program does. The
     ``endpoint`` field passes the same test the same way -- not by being believed, but by refusing a value
-    that disagrees with its own ``mode`` (see :func:`_require_matching_endpoint`).
+    that disagrees with its own ``mode`` is refused (see :func:`normalise_trading_endpoint`).
     """
     venue = str(entry.get("venue") or "").strip().lower()
     if not venue:
@@ -247,40 +248,60 @@ def _require_paper_mode(name: str, entry: dict, source: Path) -> str:
     return money_mode
 
 
-def _require_matching_endpoint(name: str, entry: dict, source: Path, money_mode: str) -> None:
-    """A profile may name its host in the file, but only if it names the one the code will dial.
+def normalise_trading_endpoint(name: str, claimed: object, source: Path, money_mode: str) -> str:
+    """The profile's ``endpoint`` is used, after normalisation, inside one money class. R1 and R2.
 
-    The owner asked for the endpoint to be visible in the file (2026-12-19), and he is right that a
-    hostname the reader cannot see is information missing from a file whose whole job is to say which
-    account a run means. What stays refused is the inert version of that field: ``F-8`` in the register
-    records that the config layer's ``base_url`` is read by nothing -- ``src/veda/adapters/factory.py:32-36``
-    drops it before the adapter is built, and the adapter picks its host from the ``paper`` flag
-    (``alpaca_adapter.py:458``). A third copy of a hostname that nothing reads would be the next place to
-    paste something wrong, which is the defect class this file was built to remove.
+    Rewritten 2026-12-19 after the owner's complaint about the first version: it accepted only a value equal to
+    the constant and refused his own paste (``.../markets/v2``), which made the field a second place to type the
+    right string rather than a way to say where to dial. The register's ``F-8`` named the same defect in the
+    config layer -- a documented switch nothing reads. The answer is not a stricter paste; it is the value being
+    honoured after the parts both consumers add themselves are removed.
 
-    So the field is allowed and is not decorative: filling it differently from the host ``mode`` selects
-    refuses the profile. A mistyped host stops a run out loud instead of quietly aiming it somewhere the
-    operator did not choose. Leaving it out is legal and prints the host in use.
+    What is refused is a destination this money class may not dial, because every request carries ``api_key`` and
+    ``api_secret`` as headers: not https, not the venue's own host, or the host belonging to the other class. A
+    ``paper`` profile cannot name the live host, which is what keeps an endpoint from turning a simulated run into
+    a real-money one. The rule lives in ``src`` as ``resolve_trading_base_url``; this module cannot import ``src``
+    (it loads keys before any dependency is installed), so the two are kept equal by
+    ``tests/unit/test_devkit_credentials.py``, which runs both over the same inputs.
+
+    A refusal never prints the claimed value: a URL is where people put credentials, and a message about a host
+    must not become the place a pasted secret is printed.
     """
-    claimed = entry.get("endpoint")
-    if claimed is None:
-        return
     expected = MODE_BASE_URL[money_mode]
     text = str(claimed).strip().rstrip("/").lower()
-    if not text.startswith("https://"):
-        raise CredentialError(
-            f'profile {name!r} in {source} has an "endpoint" that is not an https:// address. The value is '
-            f"not printed here on purpose (see the note below the refusal): a URL is a place people put "
-            f"credentials, and a key must not travel in the clear anyway."
+    if text.endswith("/v2"):
+        text = text[: -len("/v2")]
+
+    scheme, _, rest = text.partition("://")
+    hostport = rest.split("/", 1)[0]
+    userinfo, _, hostport = hostport.rpartition("@") if "@" in hostport else ("", "", hostport)
+    host = hostport.split(":", 1)[0]
+
+    def refuse(why: str) -> CredentialError:
+        return CredentialError(
+            f'profile {name!r} in {source} has an "endpoint" that is refused: {why}. The value is not printed '
+            f"here on purpose -- a URL is a place people put credentials, and a refusal must not become the place "
+            f'a pasted secret is printed. The only accepted host for mode "{money_mode}" is '
+            f"{expected}, with or without its /v2 suffix."
         )
-    if text != expected:
-        raise CredentialError(
-            f'profile {name!r} in {source} has an "endpoint" that is not the host mode "{money_mode}" '
-            f"dials ({expected}). The file does not choose the host -- mode does; this field is read to "
-            f"check it against the code, not to override it. Fix the field, or change the mode "
-            f"deliberately. The value in the file is not echoed: a URL is a place people put credentials, "
-            f"so a refusal about a host may not become the place a pasted secret is printed."
-        )
+
+    if scheme != "https":
+        raise refuse(f"scheme {scheme or '(none)'} is not https")
+    if userinfo:
+        raise refuse("it carries userinfo")
+    if ":" in hostport.rpartition("@")[2]:
+        raise refuse("it names a port")
+    if host != urlsplit(expected).hostname:
+        raise refuse("it is not the host this mode dials")
+    return expected
+
+
+def _endpoint_or_default(name: str, entry: dict, source: Path, money_mode: str) -> str:
+    """The profile's own endpoint when it declares one, else the host its mode dials."""
+    claimed = entry.get("endpoint")
+    if claimed is None or str(claimed).strip() == "":
+        return MODE_BASE_URL[money_mode]
+    return normalise_trading_endpoint(name, claimed, source, money_mode)
 
 
 def load(profile: str | None = None, path: str | os.PathLike[str] | None = None) -> Profile:
@@ -316,7 +337,7 @@ def load(profile: str | None = None, path: str | os.PathLike[str] | None = None)
 
     venue = _require_known_venue(name, entry, source)
     money_mode = _require_paper_mode(name, entry, source)
-    _require_matching_endpoint(name, entry, source, money_mode)
+    endpoint = _endpoint_or_default(name, entry, source, money_mode)
 
     # CRED-1 as a mechanic, not as prose: "the soak account is never an automation target" lived in the
     # ``what`` string, which this module prints and never reads, so ``--profile soak``,
@@ -346,7 +367,10 @@ def load(profile: str | None = None, path: str | os.PathLike[str] | None = None)
         mode=money_mode,
         api_key=str(entry["api_key"]),
         api_secret=str(entry["api_secret"]),
-        base_url=PAPER_BASE_URL,
+        # The profile's own endpoint, normalised -- this is the value the trading code dials (the devkit runner
+        # hands it to the adapter, and the adapter's R2 check has already run at load time, so a run cannot be
+        # aimed at a host the operator did not write).
+        base_url=endpoint,
         source=source,
     )
 
@@ -393,8 +417,7 @@ def enter(profile_name: str, path: str | os.PathLike[str] | None = None) -> Prof
         # ``MODE_BASE_URL`` and raised ``KeyError`` for ``" PAPER "``) leaves him having typed a working
         # pair into a file it did not write.
         money_mode = _require_paper_mode(profile_name, entry, source)
-        _require_matching_endpoint(profile_name, entry, source, money_mode)
-        default_endpoint = MODE_BASE_URL[money_mode]
+        default_endpoint = _endpoint_or_default(profile_name, entry, source, money_mode)
 
     key = getpass.getpass(f"api_key for profile '{profile_name}' (hidden): ").strip()
     secret = getpass.getpass(f"api_secret for profile '{profile_name}' (hidden): ").strip()

@@ -50,6 +50,23 @@ class LiveTradingNotPermitted(VedaError):
     pass
 
 
+class TradingEndpointRefused(VedaError):
+    """A trading endpoint was claimed that this money class may not dial.
+
+    Raised by ``resolve_trading_base_url`` (and so by ``AlpacaAdapter.__init__``) when a configured base URL is not
+    the venue's own trading host for the declared class, or is not a usable origin at all. A distinct type so a
+    caller can tell "this endpoint is not ours to dial" from a complaint about the credentials themselves.
+
+    **The rule it enforces, and the one it does not.** An operator's endpoint is honoured after normalisation, so a
+    pasted ``/v2`` suffix works; the limit is on *where credentials may travel*, because every request carries
+    ``APCA-API-KEY-ID``/``APCA-API-SECRET-KEY`` in headers. A ``paper`` profile cannot name the live host, which is
+    what keeps an endpoint from turning a simulated run into a real-money one. See
+    ``docs/ENDPOINT_OVERRIDE_PLAN.md`` rules R1-R3.
+    """
+
+    pass
+
+
 class RateLimitError(VedaError):
     """Exchange rate limit exceeded."""
 

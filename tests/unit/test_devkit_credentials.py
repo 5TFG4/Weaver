@@ -581,6 +581,83 @@ def test_a_trailing_slash_on_the_endpoint_is_the_same_host(tmp_path: Path) -> No
     assert creds.load("lane", path).venue == "alpaca"
 
 
+def test_the_suffix_the_venues_own_examples_teach_loads_and_dials_the_bare_host(
+    tmp_path: Path,
+) -> None:
+    """The owner's paste has to work. This is the test his complaint about the first version produced.
+
+    ``https://paper-api.alpaca.markets/v2`` is what Alpaca's own documentation writes, and the first version of
+    this field refused it because it compared against a bare constant. The suffix is now removed rather than
+    refused -- and the loaded profile carries the origin the trading code will dial, not the string from the file,
+    because both consumers append their own ``v2``.
+    """
+    path = _write(tmp_path, _one_profile(endpoint="https://paper-api.alpaca.markets/v2"))
+
+    profile = creds.load("lane", path)
+    assert profile.base_url == "https://paper-api.alpaca.markets"
+
+
+def test_the_endpoint_a_profile_declares_is_the_one_it_loads_with(tmp_path: Path) -> None:
+    """Before this change ``base_url`` was a constant regardless of the file, so the field could not matter."""
+    path = _write(tmp_path, _one_profile(endpoint="https://paper-api.alpaca.markets"))
+
+    assert creds.load("lane", path).base_url == creds.PAPER_BASE_URL
+
+
+@pytest.mark.parametrize(
+    "claimed",
+    [
+        "https://paper-api.alpaca.markets",
+        "https://paper-api.alpaca.markets/",
+        "https://paper-api.alpaca.markets/v2",
+        "https://paper-api.alpaca.markets/v2/",
+        "  https://PAPER-API.alpaca.markets/v2  ",
+        "https://api.alpaca.markets",
+        "https://api.alpaca.markets/v2",
+        "http://paper-api.alpaca.markets",
+        "https://paper-api.alpaca.markets:8443",
+        "https://user:pw@paper-api.alpaca.markets",
+        "https://paper-api.alpaca.markets.evil.example",
+        "https://evil.example",
+        "not-a-url",
+    ],
+)
+def test_the_loader_and_the_adapter_agree_on_every_endpoint_shape(claimed: str) -> None:
+    """Two implementations of one rule, kept equal by measurement rather than by hope.
+
+    The loader cannot import ``src`` -- it reads keys on a box where the service's dependencies are not installed
+    -- so the rule is written twice. Every shape either both accept, returning the same origin, or both refuse.
+    This is the test that makes the duplication survivable; without it the two drift and the file stops meaning
+    what the trading code does.
+    """
+    from src.veda.adapters.alpaca_adapter import TradingEndpointRefused, resolve_trading_base_url
+
+    for money_mode in ("paper", "live"):
+        expected = creds.MODE_BASE_URL[money_mode]
+        paper = money_mode == "paper"
+
+        loader_error: creds.CredentialError | None = None
+        try:
+            loader_result = creds.normalise_trading_endpoint(
+                "lane", claimed, Path("test"), money_mode
+            )
+        except creds.CredentialError as exc:
+            loader_error = exc
+
+        adapter_error: TradingEndpointRefused | None = None
+        try:
+            adapter_result = resolve_trading_base_url(paper=paper, claimed=claimed)
+        except TradingEndpointRefused as exc:
+            adapter_error = exc
+
+        assert (loader_error is None) == (adapter_error is None), (
+            f"{claimed!r} as {money_mode}: loader said {loader_result if loader_error else 'refused'}, "
+            f"adapter said {adapter_result if adapter_error else 'refused'}"
+        )
+        if loader_error is None:
+            assert loader_result == adapter_result == expected
+
+
 def test_a_plain_http_endpoint_is_refused_because_a_key_would_travel_unencrypted(
     tmp_path: Path,
 ) -> None:

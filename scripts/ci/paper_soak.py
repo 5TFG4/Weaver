@@ -50,6 +50,7 @@ import subprocess
 import sys
 import time
 from typing import Any
+from urllib.parse import urlsplit
 
 # The one door every secret leaves through, one directory over. These scripts run as files, not as a package, so
 # the sibling import goes through the script's own directory.
@@ -580,7 +581,30 @@ def cut_network(run_id: str) -> None:
             f"{exc}), so it could not be put back afterwards"
         )
         return
-    hosts_lines = "".join(f"127.0.0.1 {h}\n" for h in VENUE_HOSTS)
+    # A drill that blackholes a host nobody dials tests nothing. Since `docs/ENDPOINT_OVERRIDE_PLAN.md` R1 the
+    # trading host is whatever the operator's `ALPACA_PAPER_BASE_URL` resolves to, so the cut list is built from
+    # the same function the adapter uses rather than from the constants alone. Resolved here, at cut time, because
+    # a failure is something this drill reports through NOT_COVERED rather than at import.
+    cut_hosts = list(VENUE_HOSTS)
+    try:
+        try:
+            from veda.adapters.alpaca_adapter import resolve_trading_base_url  # type: ignore[import-not-found]
+        except ImportError:
+            from src.veda.adapters.alpaca_adapter import resolve_trading_base_url  # type: ignore[import-not-found]
+
+        resolved = resolve_trading_base_url(
+            paper=True, claimed=os.environ.get("ALPACA_PAPER_BASE_URL") or None
+        )
+        resolved_host = urlsplit(resolved).hostname
+        if resolved_host and resolved_host not in cut_hosts:
+            cut_hosts.append(resolved_host)
+            log(f"cut list gained the operator's trading host: {resolved_host}")
+    except Exception as exc:  # noqa: BLE001 - the drill states what it did not cover instead of guessing
+        NOT_COVERED.append(
+            f"the network-cut drill -- the configured trading host could not be resolved "
+            f"({type(exc).__name__}: {exc}), so only the built-in hosts were blackholed"
+        )
+    hosts_lines = "".join(f"127.0.0.1 {h}\n" for h in cut_hosts)
     write = subprocess.run(
         ["sudo", "tee", "-a", "/etc/hosts"],
         input=hosts_lines.encode(),
@@ -594,7 +618,7 @@ def cut_network(run_id: str) -> None:
             f"{write.stderr.decode(errors='replace').strip()[:160]}"
         )
         return
-    log(f"venue hosts blackholed to 127.0.0.1 for {CUT_SECONDS}s ({', '.join(VENUE_HOSTS)})")
+    log(f"venue hosts blackholed to 127.0.0.1 for {CUT_SECONDS}s ({', '.join(cut_hosts)})")
     OBSERVED["cut_seconds"] = CUT_SECONDS
     time.sleep(CUT_SECONDS)
     # Restore before judging anything: a press that leaves the runner unable to reach the venue would

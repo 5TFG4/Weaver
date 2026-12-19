@@ -250,24 +250,14 @@ jobs:
         env:
           QUOTE_KEY: ${{ secrets.ALPACA_TEST_API_KEY }}
           QUOTE_SECRET: ${{ secrets.ALPACA_TEST_API_SECRET }}
+        # Moved out of a heredoc on 2026-12-19 into scripts/ci/venue_quote.py. The heredoc sent both credentials
+        # through urllib.request.urlopen, which follows a 30x and re-sends headers (measured, not inferred), and a
+        # heredoc cannot be imported by a test -- so the rule that keeps them home had no check. The script goes
+        # through scripts/ci/venue_http.py, whose opener refuses redirects and uncleared origins, and
+        # tests/unit/test_venue_http.py proves that against two local servers. Reasoning above is unchanged.
         run: |
-          python3 - <<'PY' || echo "Venue quote: read unavailable (this does not change the press result)"
-          import json, os, urllib.parse, urllib.request
-          # Measured: quote() defaults to safe="/", so the URL carries symbols=ETH/USD with a literal slash (as in the venue's own example
-          # symbols=BTC/USD), not %2F. The previous commit message described this as "encoded", which was untrue; see the later correction.
-          url = ("https://data.alpaca.markets/v1beta3/crypto/us/latest/quotes?symbols="
-                 + urllib.parse.quote(os.environ["PAPER_RUN_SYMBOL"]))
-          req = urllib.request.Request(url, headers={"APCA-API-KEY-ID": os.environ["QUOTE_KEY"],
-                                                     "APCA-API-SECRET-KEY": os.environ["QUOTE_SECRET"]})
-          quotes = json.load(urllib.request.urlopen(req, timeout=30))["quotes"] or {}
-          # Look only at the symbol we asked for; an empty response and a missing symbol both have to speak, not exit 0 quietly (Astra: silence is no observation).
-          sym = os.environ["PAPER_RUN_SYMBOL"]
-          q = quotes.get(sym)
-          if q is None:
-              print(f"Venue quote: no quote returned for the requested symbol ({sym}; keys returned: {sorted(quotes)}) -- the press verdict is unchanged")
-          else:
-              print(f"Venue quote (no order placed; no fill guaranteed, no acceptance guaranteed): {sym} ask={q.get('ap')} bid={q.get('bp')} time={q.get('t')}")
-          PY
+          python3 scripts/ci/venue_quote.py "$PAPER_RUN_SYMBOL" \
+            || echo "Venue quote: read unavailable (this does not change the press result)"
 
       - name: Drive one paper run over the real API
         run: python scripts/ci/paper_run.py

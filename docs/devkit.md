@@ -49,19 +49,25 @@ is compared against the host its own `mode` dials (`MODE_BASE_URL`, pinned by a 
 `mode`, or names a plain-`http://` host, is refused before any value is read. Filling it wrong therefore
 stops a run out loud instead of quietly aiming one somewhere nobody chose — which is the only way a second
 copy of a hostname earns its place. Leaving it out is legal, and `describe()` prints the host actually in
-use; a real run's artifact carries the `account_id` the venue read back. The field cannot retarget a run:
-`mode` chooses the host, and what blocks money is `WEAVER_ALLOW_LIVE`, named in
-`docs/CREDENTIALS_AND_ACCOUNTS.md` CRED-7, which nothing in this repository sets.
+ use; a real run's artifact carries the `account_id` the venue read back. The field is used -- but it cannot
+ retarget a run's money: `mode` decides the class, and what blocks money is `WEAVER_ALLOW_LIVE`, named in
+ `docs/CREDENTIALS_AND_ACCOUNTS.md` CRED-7, which nothing in this repository sets.
 
-**Write the host without the `/v2` suffix.** A suffix is the mistake the venue's own documentation invites: its
-examples start their request lines `/v2/account`. Today the loader refuses such a value (it compares against the bare
-host `mode` dials); it also stays wrong for anyone who later makes the field authoritative, because both
-consumers add their own version -- `alpaca_adapter.py:458-459` builds `f"{base_url}/v2/account/activities"`,
-and `alpaca-py` constructs `TradingClient` with `api_version="v2"` and a host chosen from `paper`
-(`alpaca/trading/client.py:78-84`; `connect()` passes the two values and `paper=self._paper`, with no url
-override, `alpaca_adapter.py:221-225`). A suffixed base would
-aim at `/v2/v2/...`. The value in the file is the bare host: `https://paper-api.alpaca.markets`,
-`https://api.alpaca.markets`.
+**The endpoint is honoured, and a `/v2` suffix is stripped rather than refused.** This paragraph described the
+first version, which compared the value against a bare constant and refused the host written with a suffix -- the
+spelling the venue's own examples teach (`/v2/account`). That was corrected the same day, on the owner's argument
+that a tool refusing his correctly-intended paste has the bug, not he (`docs/ENDPOINT_OVERRIDE_PLAN.md` R1-R2).
+`resolve_trading_base_url` (`src/veda/adapters/alpaca_adapter.py`) now trims whitespace, a trailing `/` and a
+trailing `/v2`, because both consumers add their own version segment -- the activities read builds
+`f"{base_url}/v2/account/activities"`, and `alpaca-py` builds `TradingClient` with `api_version="v2"` and hands it
+`url_override`. Writing the bare host and writing it with the suffix reach the same place.
+
+**What is still refused is the destination, not the spelling.** Not https, a port, userinfo, a path, or any host
+other than the venue's own trading host *for the class `mode` declares* -- `paper` cannot name
+`https://api.alpaca.markets`, which is what keeps this field from turning a simulated run into a real-money one.
+The reason the host is checked at all is that every request carries `api_key` and `api_secret` as headers, so the
+accepted host is the host the pair is sent to. A refusal never prints the value it refused: a URL is where people
+put credentials, and the loader's messages name origins only.
 
 **Migrating this file never stages through a second file.** Read, build in memory, write a temporary file in
 the same directory, `os.replace` -- which is what `--enter` does. That temporary file is part of the atomic

@@ -24,6 +24,7 @@ from collections.abc import AsyncIterator  # noqa: E402
 from datetime import datetime  # noqa: E402
 from decimal import Decimal  # noqa: E402
 from typing import Any  # noqa: E402
+from urllib.parse import urlsplit  # noqa: E402
 
 import httpx  # noqa: E402
 
@@ -46,7 +47,7 @@ except ImportError:
     TradingClient = None  # type: ignore
     StockHistoricalDataClient = None  # type: ignore
 
-from src.veda.exceptions import LiveTradingNotPermitted  # noqa: E402
+from src.veda.exceptions import LiveTradingNotPermitted, TradingEndpointRefused  # noqa: E402
 from src.veda.interfaces import (  # noqa: E402
     ExchangeAdapter,
     ExchangeOrder,
@@ -74,6 +75,72 @@ from src.veda.models import (  # noqa: E402
 # config and no `.env` can switch it on.  Turning it on is an act performed on the
 # machine that starts the process.
 LIVE_OPT_IN_ENV = "WEAVER_ALLOW_LIVE"
+
+# The venue's own trading origins, one per money class. Module-level so the resolver below and the class constants
+# cannot drift apart; `docs/ENDPOINT_OVERRIDE_PLAN.md` R2 is the rule they encode.
+PAPER_TRADING_ORIGIN = "https://paper-api.alpaca.markets"
+LIVE_TRADING_ORIGIN = "https://api.alpaca.markets"
+
+
+def resolve_trading_base_url(*, paper: bool, claimed: str | None = None) -> str:
+    """Return the origin a trading client may dial, or refuse. R1 and R2 of `docs/ENDPOINT_OVERRIDE_PLAN.md`.
+
+    ``claimed`` is what the operator wrote (the credential file's ``endpoint``, or ``ALPACA_*_BASE_URL``). ``None``
+    returns today's constant, so every existing call site keeps working untouched -- that is what makes this change
+    land without rewriting the callers.
+
+    Normalisation is the honour part, not the guard part: whitespace, a trailing ``/``, and a trailing ``/v2`` are
+    removed, because this module builds ``f"{base_url}/v2/account/activities"`` and ``alpaca-py`` builds
+    ``base_url + "/" + version + path`` (`alpaca/common/rest.py:108-110`). A suffixed value is what the venue's own
+    documentation teaches people to write, so it is corrected rather than refused.
+
+    What is refused is anything that is not https, not the venue's own host, or not the host belonging to the money
+    class the caller declared -- because both credentials travel as request headers, so the host we accept is the
+    host the pair is sent to.
+    """
+    expected = PAPER_TRADING_ORIGIN if paper else LIVE_TRADING_ORIGIN
+    if claimed is None:
+        return expected
+
+    raw = claimed.strip().rstrip("/")
+    if raw.endswith("/v2"):
+        raw = raw[: -len("/v2")]
+
+    try:
+        parsed = urlsplit(raw)
+    except ValueError as exc:
+        raise TradingEndpointRefused(
+            "the configured trading endpoint is not a parsable URL"
+        ) from exc
+
+    scheme = (parsed.scheme or "").lower()
+    host = (parsed.hostname or "").lower()
+    origin = f"{scheme}://{host}" if parsed.port is None else f"{scheme}://{host}:{parsed.port}"
+
+    def refuse(why: str) -> TradingEndpointRefused:
+        # Origins, never the claimed string: this message is printed in CI logs, and a URL can carry a password in
+        # its userinfo or a token in its query.
+        return TradingEndpointRefused(
+            f"the configured trading endpoint {origin or '(no host)'} is refused: {why}; the trading pair is sent "
+            f"in request headers, so the only accepted host is the venue's own for this money class "
+            f"({expected})"
+        )
+
+    if scheme != "https":
+        raise refuse(f"scheme {scheme or '(none)'} is not https")
+    if parsed.username or parsed.password:
+        raise refuse("it carries userinfo")
+    if parsed.port is not None:
+        raise refuse("it names a port")
+    if parsed.path not in ("", "/"):
+        raise refuse(
+            f"it carries a path ({parsed.path!r}); the version segment is added by the client"
+        )
+    if parsed.query or parsed.fragment:
+        raise refuse("it carries a query or fragment")
+    if host != urlsplit(expected).hostname:
+        raise refuse(f"it is not the host for paper={paper}")
+    return expected
 
 
 def _venue_symbol(symbol: str) -> str:
@@ -108,11 +175,11 @@ class AlpacaAdapter(ExchangeAdapter):
     """
 
     # Paper trading base URLs
-    PAPER_TRADING_URL = "https://paper-api.alpaca.markets"
+    PAPER_TRADING_URL = PAPER_TRADING_ORIGIN
     PAPER_DATA_URL = "https://data.alpaca.markets"
 
     # Live trading base URLs
-    LIVE_TRADING_URL = "https://api.alpaca.markets"
+    LIVE_TRADING_URL = LIVE_TRADING_ORIGIN
     LIVE_DATA_URL = "https://data.alpaca.markets"
 
     def __init__(
@@ -120,6 +187,7 @@ class AlpacaAdapter(ExchangeAdapter):
         api_key: str,
         api_secret: str,
         paper: bool = True,
+        base_url: str | None = None,
     ) -> None:
         """
         Initialize Alpaca adapter.
@@ -128,10 +196,16 @@ class AlpacaAdapter(ExchangeAdapter):
             api_key: Alpaca API key
             api_secret: Alpaca API secret
             paper: Whether to use paper trading (default True)
+            base_url: The operator's trading endpoint, honoured after normalisation and only inside the money class
+                ``paper`` declares. ``None`` (every existing call site) means the venue's own host for that class.
+                Refused by ``TradingEndpointRefused`` if it is not https, not the venue's host, or the wrong host
+                for the class -- see ``docs/ENDPOINT_OVERRIDE_PLAN.md`` R1-R2.
 
         Raises:
             LiveTradingNotPermitted: If ``paper=False`` and ``WEAVER_ALLOW_LIVE`` is
                 not ``"1"`` in this process. No client is built and no request is sent.
+            TradingEndpointRefused: If ``base_url`` is not a trading origin this money class may dial. Checked
+                after the live guard, and before any client exists.
             ValueError: If credentials are empty
         """
         # P2-3 — the live-money choke point (P2 proposal v2 §3).
@@ -140,7 +214,9 @@ class AlpacaAdapter(ExchangeAdapter):
         # reach the exchange derive from that one flag — `TradingClient(paper=...)` in
         # connect() (the SDK's own live/paper switch) and the hand-rolled activities
         # URL in list_trade_activities().  Refusing at the flag covers both, which a
-        # hostname check would not (F-8: the config `base_url` is read by nothing).
+        # hostname check would not.  The config `base_url` is now read -- the origin it claims is resolved below,
+        # inside the money class this flag picked -- but the flag still decides money, which is what this guard was
+        # ever about.
         # Checked before anything else and before any client exists, so a refused
         # construction cannot have sent a request.
         #
@@ -172,6 +248,10 @@ class AlpacaAdapter(ExchangeAdapter):
         self._api_key = api_key
         self._api_secret = api_secret
         self._paper = paper
+        # Resolved once, here, before any client exists: a refused endpoint cannot have sent a request. The claim
+        # came from the operator (`ALPACA_*_BASE_URL`, or a credential file's `endpoint`), and R2 keeps it inside the
+        # money class the flag above picked.
+        self._resolved_base_url = resolve_trading_base_url(paper=paper, claimed=base_url)
 
         # Initialize clients (lazy - created on connect())
         self._trading_client: Any = None
@@ -182,6 +262,11 @@ class AlpacaAdapter(ExchangeAdapter):
     def paper(self) -> bool:
         """Whether adapter is in paper trading mode."""
         return self._paper
+
+    @property
+    def resolved_base_url(self) -> str:
+        """The trading origin this adapter dials -- what the operator's claim resolved to."""
+        return self._resolved_base_url
 
     @property
     def is_connected(self) -> bool:
@@ -222,6 +307,10 @@ class AlpacaAdapter(ExchangeAdapter):
             api_key=self._api_key,
             secret_key=self._api_secret,
             paper=self._paper,
+            # Without this the SDK picks its own host from `paper` and the operator's claim changes nothing
+            # (`alpaca/trading/client.py:74-84`). `url_override` replaces only the base; the SDK still appends its
+            # own `v2`, which is why the resolver strips a suffixed value rather than passing it through.
+            url_override=self._resolved_base_url,
         )
 
         # Create data clients (SDK availability already verified above)
@@ -455,8 +544,7 @@ class AlpacaAdapter(ExchangeAdapter):
         """List trade activities from Alpaca account activities."""
         self._require_connection()
 
-        base_url = self.PAPER_TRADING_URL if self._paper else self.LIVE_TRADING_URL
-        url = f"{base_url}/v2/account/activities"
+        url = f"{self._resolved_base_url}/v2/account/activities"
         headers = {
             "APCA-API-KEY-ID": self._api_key,
             "APCA-API-SECRET-KEY": self._api_secret,
@@ -466,7 +554,9 @@ class AlpacaAdapter(ExchangeAdapter):
         activities: list[TradeActivity] = []
         page_token: str | None = None
 
-        async with httpx.AsyncClient(timeout=10.0) as client:
+        # Stated, not inherited: `follow_redirects` defaults to False, and an inherited default is a behaviour a
+        # later edit can flip without touching this line. These two headers stop at this origin (rule R4).
+        async with httpx.AsyncClient(timeout=10.0, follow_redirects=False) as client:
             while True:
                 params: dict[str, Any] = {
                     "activity_types": "FILL",

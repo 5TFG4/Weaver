@@ -95,6 +95,22 @@ class AlpacaConfig(BaseSettings):
     def has_paper_credentials(self) -> bool: ...
 ```
 
+### What consumes `base_url`
+
+`ALPACA_LIVE_BASE_URL` / `ALPACA_PAPER_BASE_URL` reach the trading code. `get_credentials` puts the value on
+`AlpacaCredentials.base_url`, `create_alpaca_adapter` passes it to `AlpacaAdapter`, and
+`resolve_trading_base_url` (`src/veda/adapters/alpaca_adapter.py`) normalises it (trim, trailing `/`, trailing
+`/v2`) and refuses anything that is not the venue's own trading host for the money class the caller declared. The
+resolved origin is then dialed by both paths that reach the venue: `TradingClient(url_override=...)` and the
+hand-rolled activities read.
+
+This is the closure of one clause of the register's F-8 -- for months the field was documented here and dropped in
+`factory.py`, which is the kind of defect this page existed to hide. It does **not** make the endpoint a way to
+reach real money: `paper` cannot name the live host, and `WEAVER_ALLOW_LIVE` is still what admits a live
+construction. Rule and rationale, including why the host is checked rather than trusted:
+`docs/ENDPOINT_OVERRIDE_PLAN.md` R1-R3. The historical data host (`https://data.alpaca.markets`) is a constant in
+the adapter and is not configurable here.
+
 ## 4. Security Best Practices
 
 | Practice             | Implementation                                             |

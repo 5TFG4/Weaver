@@ -17,9 +17,22 @@ from __future__ import annotations
 import json
 import os
 import sys
+from pathlib import Path
 from typing import Any
 
 from alpaca.trading.client import TradingClient  # type: ignore[import-untyped]
+
+# R2's rule lives in the product (`alpaca_adapter.resolve_trading_base_url`), and this rig shares it: the pair it
+# sends is the same pair, so where it may travel is not a thing a second script gets to decide for itself. Its
+# deliberate independence is about *what it asks the venue* -- the queries below stay duplicated -- not about where
+# its credentials go. Imported rather than copied, and importable two ways in this repo: installed as `veda`, or
+# as `src.veda` from the repository root (the way `tests/unit` reaches it, and the way `paper_soak.py` already
+# reaches `AlpacaAdapter` from this directory).
+try:  # noqa: E402
+    from veda.adapters.alpaca_adapter import resolve_trading_base_url  # type: ignore[import-not-found]
+except ImportError:  # pragma: no cover - depends on how the checkout was prepared
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+    from src.veda.adapters.alpaca_adapter import resolve_trading_base_url  # type: ignore[import-not-found]
 
 
 def _dump(value: Any) -> Any:
@@ -34,7 +47,14 @@ def main() -> int:
     api_secret = os.environ["ALPACA_PAPER_API_SECRET"]
     only = sys.argv[1] if len(sys.argv) > 1 else None
 
-    client = TradingClient(api_key=api_key, secret_key=api_secret, paper=True)
+    # `paper=True` is hardcoded above and here: this rig reads a paper account and nothing else. An endpoint from
+    # the environment is honoured only inside that class -- a `live` host is refused before a client exists.
+    base_url = resolve_trading_base_url(
+        paper=True, claimed=os.environ.get("ALPACA_PAPER_BASE_URL") or None
+    )
+    client = TradingClient(
+        api_key=api_key, secret_key=api_secret, paper=True, url_override=base_url
+    )
     positions = [_dump(p) for p in client.get_all_positions()]
     orders = [_dump(o) for o in client.get_orders()]
     # Kept before any filtering, and always emitted below. A filter that quietly drops an entry turns an
