@@ -43,6 +43,12 @@ PAPER_BASE_URL = "https://paper-api.alpaca.markets"
 #: with ``WEAVER_DEVKIT_CREDENTIALS`` rather than editing this constant.
 MACHINE_DEFAULT_PATH = "/d/Projects/lattice/anchor/weaver/credentials.json"
 
+#: The only account type this tool will touch. The type is a field in the file, not a hint in a name:
+#: this repository already has a case where a variable named ``ALPACA_PAPER_*`` carried the disposable
+#: account's pair (``.github/workflows/paper-soak.yml:93-94`` injects ``ALPACA_TEST_*`` under those
+#: names), so a name -- profile, variable, or dashboard nickname -- proves nothing about money.
+PAPER_VENUE = "paper"
+
 PATH_ENV_VAR = "WEAVER_DEVKIT_CREDENTIALS"
 PROFILE_ENV_VAR = "WEAVER_DEVKIT_PROFILE"
 
@@ -60,6 +66,7 @@ class CredentialError(Exception):
 class Profile:
     label: str
     description: str
+    venue: str
     api_key: str
     api_secret: str
     base_url: str
@@ -74,7 +81,7 @@ class Profile:
         """
         return (
             f"profile {self.label} ({self.description}): api_key {len(self.api_key)} bytes, "
-            f"api_secret {len(self.api_secret)} bytes, venue {self.base_url}"
+            f"api_secret {len(self.api_secret)} bytes, venue {self.venue}, endpoint {self.base_url}"
         )
 
 
@@ -156,6 +163,27 @@ def _assert_not_committable(source: Path) -> None:
         )
 
 
+def _require_paper_venue(name: str, entry: dict, source: Path) -> str:
+    """Return the declared venue, refusing anything that could spend money.
+
+    Refusing here is cheap and exact: the loader has no live path at all, so a profile declaring
+    ``live`` is not something this tool mis-handles later -- it is a file the tool must not read.
+    """
+    venue = str(entry.get("venue") or "").strip().lower()
+    if not venue:
+        raise CredentialError(
+            f'profile {name!r} in {source} has no "venue" field: write venue: "paper" for a simulated '
+            f'money-free account, or venue: "live" for one that can spend money'
+        )
+    if venue != PAPER_VENUE:
+        raise CredentialError(
+            f"profile {name!r} declares venue {venue!r} and this tool has no path for it. Real-money "
+            f"keys belong to the two mode-600 files on the deployment host, never to this file and never "
+            f"to this box; nothing here can place an order that spends money."
+        )
+    return venue
+
+
 def load(profile: str | None = None, path: str | os.PathLike[str] | None = None) -> Profile:
     source = resolve_path(path)
 
@@ -187,6 +215,8 @@ def load(profile: str | None = None, path: str | os.PathLike[str] | None = None)
     if not isinstance(entry, dict):
         raise CredentialError(f"profile {name!r} in {source} must be an object")
 
+    venue = _require_paper_venue(name, entry, source)
+
     blank = [
         field for field in ("api_key", "api_secret") if not str(entry.get(field) or "").strip()
     ]
@@ -198,6 +228,7 @@ def load(profile: str | None = None, path: str | os.PathLike[str] | None = None)
     return Profile(
         label=name,
         description=str(entry.get("what") or ""),
+        venue=venue,
         api_key=str(entry["api_key"]),
         api_secret=str(entry["api_secret"]),
         base_url=PAPER_BASE_URL,
@@ -235,6 +266,10 @@ def enter(profile_name: str, path: str | os.PathLike[str] | None = None) -> Prof
     data = _read_json(source) if source.exists() else {"default": profile_name, "profiles": {}}
     profiles = data.setdefault("profiles", {})
     entry = dict(profiles.get(profile_name) or {})
+    if entry:
+        # An entry that already exists has to say what kind of account it is before we type anything
+        # into it. A new one is created as paper for the simple reason that this tool has no other path.
+        _require_paper_venue(profile_name, entry, source)
 
     key = getpass.getpass(f"api_key for profile '{profile_name}' (hidden): ").strip()
     secret = getpass.getpass(f"api_secret for profile '{profile_name}' (hidden): ").strip()
@@ -244,7 +279,14 @@ def enter(profile_name: str, path: str | os.PathLike[str] | None = None) -> Prof
             f"nothing pasted for {profile_name!r}; the file is left exactly as it was"
         )
 
-    entry.update({"what": entry.get("what") or profile_name, "api_key": key, "api_secret": secret})
+    entry.update(
+        {
+            "what": entry.get("what") or profile_name,
+            "venue": entry.get("venue") or PAPER_VENUE,
+            "api_key": key,
+            "api_secret": secret,
+        }
+    )
     profiles[profile_name] = entry
     source.write_text(json.dumps(data, indent=2) + "\n")
     os.chmod(source, 0o600)

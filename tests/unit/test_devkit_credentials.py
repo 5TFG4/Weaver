@@ -51,7 +51,12 @@ def _write(
 
 
 def _one_profile(**overrides) -> dict:
-    entry = {"what": "fake account", "api_key": FAKE_KEY, "api_secret": FAKE_SECRET}
+    entry = {
+        "what": "fake account",
+        "venue": "paper",
+        "api_key": FAKE_KEY,
+        "api_secret": FAKE_SECRET,
+    }
     entry.update(overrides)
     return {"lane": entry}
 
@@ -114,6 +119,7 @@ def test_describe_reports_lengths_and_never_a_value(tmp_path: Path) -> None:
     assert f"{len(FAKE_KEY)} bytes" in line
     assert f"{len(FAKE_SECRET)} bytes" in line
     assert "lane" in line
+    assert "venue paper" in line
     # CRED-7: the human's label leads, so a log says which account a run meant before it says anything
     # about size -- and the venue read-back, not this text, is what proves which one answered.
     assert line.startswith("profile lane (fake account)")
@@ -281,6 +287,47 @@ def test_enter_creates_the_file_for_a_box_that_has_none(
 
     assert profile.label == "soak" and profile.api_secret == FAKE_SECRET
     assert stat.S_IMODE(target.stat().st_mode) == 0o600
+    # A profile created here can only be paper: this tool has no live path to offer instead.
+    assert json.loads(target.read_text())["profiles"]["soak"]["venue"] == "paper"
+
+
+def test_a_profile_that_does_not_declare_its_account_type_is_refused(tmp_path: Path) -> None:
+    entry = dict(_one_profile()["lane"])
+    entry.pop("venue")
+    path = _write(tmp_path, {"lane": entry})
+
+    with pytest.raises(creds.CredentialError) as excinfo:
+        creds.load("lane", path)
+
+    assert "venue" in str(excinfo.value)
+
+
+def test_a_live_profile_is_refused_and_told_where_its_keys_belong(tmp_path: Path) -> None:
+    entry = dict(_one_profile()["lane"])
+    entry["venue"] = "live"
+    path = _write(tmp_path, {"lane": entry})
+
+    with pytest.raises(creds.CredentialError) as excinfo:
+        creds.load("lane", path)
+
+    message = str(excinfo.value)
+    assert "no path for it" in message and "deployment host" in message
+
+
+def test_enter_refuses_a_live_profile_before_it_asks_for_anything(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    entry = dict(_one_profile()["lane"])
+    entry["venue"] = "live"
+    path = _write(tmp_path, {"lane": entry})
+    asked = _hidden(monkeypatch, FAKE_KEY, FAKE_SECRET)
+    before = path.read_bytes()
+
+    with pytest.raises(creds.CredentialError):
+        creds.enter("lane", path)
+
+    assert asked == [], "refuse before the prompt, so no value is ever taken in for a live account"
+    assert path.read_bytes() == before
 
 
 # -- placement: the whole rule is "we never commit the value", so the code has to be able to refuse it --
