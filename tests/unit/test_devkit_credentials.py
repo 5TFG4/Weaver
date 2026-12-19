@@ -543,3 +543,59 @@ def test_a_box_without_git_is_allowed_but_says_the_check_did_not_run(
 
     assert creds.load("lane", path).label == "lane"
     assert "git not found" in capsys.readouterr().out
+
+
+def test_an_endpoint_naming_another_host_than_its_mode_dials_is_refused(tmp_path: Path) -> None:
+    """The endpoint field the owner asked for is allowed, but never as an inert copy of a hostname.
+
+    He asked 2026-12-19 for the venue's endpoint to be visible in the file, and he is right that a file
+    whose job is to say which account a run means should not hide where it points. What stays refused is
+    the decorative version of that field -- the shape register entry F-8 already documents for the config
+    layer, where ``base_url`` is read by nothing (``src/veda/adapters/factory.py:32-36`` drops it and
+    ``alpaca_adapter.py:458`` picks the host from the ``paper`` flag). A host pasted here that disagrees
+    with its own ``mode`` has to stop the run; otherwise the file would carry a claim that changes nothing
+    and the next paste of it becomes the new place to be wrong.
+    """
+    path = _write(tmp_path, _one_profile(endpoint="https://api.alpaca.markets"))
+
+    with pytest.raises(creds.CredentialError) as refused:
+        creds.load("lane", path)
+
+    message = str(refused.value)
+    assert "api.alpaca.markets" in message and "paper-api.alpaca.markets" in message
+
+
+def test_an_endpoint_that_agrees_with_its_mode_is_accepted(tmp_path: Path) -> None:
+    path = _write(tmp_path, _one_profile(endpoint="https://paper-api.alpaca.markets"))
+
+    assert creds.load("lane", path).base_url == creds.PAPER_BASE_URL
+
+
+def test_a_trailing_slash_on_the_endpoint_is_the_same_host(tmp_path: Path) -> None:
+    path = _write(tmp_path, _one_profile(endpoint="https://paper-api.alpaca.markets/"))
+
+    assert creds.load("lane", path).venue == "alpaca"
+
+
+def test_a_plain_http_endpoint_is_refused_because_a_key_would_travel_unencrypted(
+    tmp_path: Path,
+) -> None:
+    path = _write(tmp_path, _one_profile(endpoint="http://paper-api.alpaca.markets"))
+
+    with pytest.raises(creds.CredentialError) as refused:
+        creds.load("lane", path)
+
+    assert "https://" in str(refused.value)
+
+
+def test_the_two_host_constants_agree_with_the_adapter() -> None:
+    """This file copies the two hosts because it must run without the service's dependencies.
+
+    The adapter owns them. The copy is only safe while pinned, and F-8 is the record of what an unpinned
+    second copy of a hostname becomes: a value nothing reads, printed as if it aimed something. A rename
+    on either side has to make noise here the same day.
+    """
+    from src.veda.adapters.alpaca_adapter import AlpacaAdapter
+
+    assert creds.PAPER_BASE_URL == AlpacaAdapter.PAPER_TRADING_URL
+    assert creds.LIVE_BASE_URL == AlpacaAdapter.LIVE_TRADING_URL

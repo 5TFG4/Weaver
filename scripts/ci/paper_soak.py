@@ -881,10 +881,13 @@ def write_evidence() -> None:
 def _venue_note() -> str:
     """Where this run's orders actually go, read from the code that dials the host.
 
-    This line used to print ``os.environ.get("ALPACA_PAPER_BASE_URL")``. Measured 2026-12-19: nothing in
-    this repository reads that variable -- the host is ``AlpacaAdapter.PAPER_TRADING_URL``, picked by the
-    adapter's ``paper=`` flag -- so a summary could have printed a loopback URL for a run that had in
-    fact authenticated to the real host. An artifact may not print a string it is not using; the account
+    This line used to print ``os.environ.get("ALPACA_PAPER_BASE_URL")``. Corrected 2026-12-19, because the
+    first version of this note claimed nothing in the repository reads that variable: ``src/config.py:94``
+    does read it into ``AlpacaCredentials.base_url``, and ``src/veda/adapters/factory.py:32-36`` drops it
+    there, so nothing dials with it -- the host is ``AlpacaAdapter.PAPER_TRADING_URL``, picked by the
+    adapter's ``paper=`` flag. Read into a struct nobody uses is what decorative means, which is register
+    entry F-8. A summary could therefore have printed a loopback URL for a run that had in fact
+    authenticated to the real host. An artifact may not print a string it is not using; the account
     identity belongs beside this line as a venue read-back, not as a name asserted from a file.
     """
     try:
