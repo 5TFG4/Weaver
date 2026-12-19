@@ -53,7 +53,8 @@ def _write(
 def _one_profile(**overrides) -> dict:
     entry = {
         "what": "fake account",
-        "venue": "paper",
+        "venue": "alpaca",
+        "mode": "paper",
         "devkit_may_trade": True,
         "api_key": FAKE_KEY,
         "api_secret": FAKE_SECRET,
@@ -120,7 +121,7 @@ def test_describe_reports_lengths_and_never_a_value(tmp_path: Path) -> None:
     assert f"{len(FAKE_KEY)} bytes" in line
     assert f"{len(FAKE_SECRET)} bytes" in line
     assert "lane" in line
-    assert "venue paper" in line
+    assert "venue alpaca mode paper" in line
     # CRED-7: the human's label leads, so a log says which account a run meant before it says anything
     # about size -- and the venue read-back, not this text, is what proves which one answered.
     assert line.startswith("profile lane (fake account)")
@@ -177,7 +178,7 @@ def test_the_machine_path_refuses_a_profile_the_owner_never_marked_writable(
 
     ``soak`` is the account he reads results from, and CRED-1 says it is never an automation target.
     Before this test, that rule lived only in a ``what`` string that the code prints and never reads,
-    and ``venue: paper`` was the only gate -- so ``WEAVER_DEVKIT_PROFILE=soak``, ``--profile soak`` or a
+    and ``mode: paper`` was the only gate -- so ``WEAVER_DEVKIT_PROFILE=soak``, ``--profile soak`` or a
     one-line ``default: soak`` sent a run at the account the rule protects. The refusal happens before
     any value is read, and it names the ruling it is carrying.
     """
@@ -370,23 +371,58 @@ def test_enter_creates_the_file_for_a_box_that_has_none(
     assert json.loads(target.read_text())["profiles"]["soak"]["api_secret"] == FAKE_SECRET
     assert stat.S_IMODE(target.stat().st_mode) == 0o600
     # A profile created here can only be paper: this tool has no live path to offer instead.
-    assert json.loads(target.read_text())["profiles"]["soak"]["venue"] == "paper"
+    saved = json.loads(target.read_text())["profiles"]["soak"]
+    assert saved["venue"] == "alpaca", (
+        "a new profile is created for the one venue this code speaks to"
+    )
+    assert saved["mode"] == "paper", "a new profile is never created as a mode that can spend money"
 
 
-def test_a_profile_that_does_not_declare_its_account_type_is_refused(tmp_path: Path) -> None:
-    entry = dict(_one_profile()["lane"])
-    entry.pop("venue")
+def test_an_unimplemented_venue_is_refused_because_it_is_a_lie(tmp_path: Path) -> None:
+    """The exchange field is checked because a wrong one changes what the run believes.
+
+    Nothing dials a second exchange, so a profile claiming `binance` would be spoken to as if it were
+    Alpaca -- a silently wrong conversation with someone's account. Adding an exchange is a code change,
+    and the refusal says so instead of pretending.
+    """
+    entry = dict(_one_profile()["lane"], venue="binance")
     path = _write(tmp_path, {"lane": entry})
 
     with pytest.raises(creds.CredentialError) as excinfo:
         creds.load("lane", path)
 
-    assert "venue" in str(excinfo.value)
+    message = str(excinfo.value)
+    assert "binance" in message and "not implemented" in message
+    assert FAKE_SECRET not in message
+
+
+def test_an_unknown_mode_is_refused_and_names_the_two_it_knows(tmp_path: Path) -> None:
+    """`mode` decides whether money is real, so a value outside the two is never a typo to guess at."""
+    entry = dict(_one_profile()["lane"], mode="sandbox")
+    path = _write(tmp_path, {"lane": entry})
+
+    with pytest.raises(creds.CredentialError) as excinfo:
+        creds.load("lane", path)
+
+    message = str(excinfo.value)
+    assert "sandbox" in message and "paper" in message and "live" in message
+    assert FAKE_SECRET not in message
+
+
+def test_a_profile_that_does_not_declare_its_account_type_is_refused(tmp_path: Path) -> None:
+    entry = dict(_one_profile()["lane"])
+    entry.pop("mode")
+    path = _write(tmp_path, {"lane": entry})
+
+    with pytest.raises(creds.CredentialError) as excinfo:
+        creds.load("lane", path)
+
+    assert "mode" in str(excinfo.value)
 
 
 def test_a_live_profile_is_refused_without_editing_the_owner_about_storage(tmp_path: Path) -> None:
     entry = dict(_one_profile()["lane"])
-    entry["venue"] = "live"
+    entry["mode"] = "live"
     path = _write(tmp_path, {"lane": entry})
 
     with pytest.raises(creds.CredentialError) as excinfo:
@@ -404,7 +440,7 @@ def test_enter_refuses_a_live_profile_before_it_asks_for_anything(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     entry = dict(_one_profile()["lane"])
-    entry["venue"] = "live"
+    entry["mode"] = "live"
     path = _write(tmp_path, {"lane": entry})
     asked = _hidden(monkeypatch, FAKE_KEY, FAKE_SECRET)
     before = path.read_bytes()

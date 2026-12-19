@@ -1,4 +1,4 @@
-"""Read this box's venue credentials. This module is the only reader of the file.
+"""Read this box's exchange credentials. This module is the only reader of the file.
 
 Owner ruling, 2026-12-18: the owner edits one file by hand and types nothing else, and asked for an
 explicit format instead of a shell env file. JSON, because the standard library parses it -- no parser
@@ -56,7 +56,16 @@ MACHINE_DEFAULT_PATH = "/d/Projects/lattice/anchor/.weaver/credentials.json"
 #: this repository already has a case where a variable named ``ALPACA_PAPER_*`` carried the disposable
 #: account's pair (``.github/workflows/paper-soak.yml:93-94`` injects ``ALPACA_TEST_*`` under those
 #: names), so a name -- profile, variable, or dashboard nickname -- proves nothing about money.
-PAPER_VENUE = "paper"
+#: The exchange a profile talks to. Checked, not trusted: a profile claiming a second exchange would be
+#: spoken to as if it were Alpaca, which is a silently wrong conversation with someone's account. Adding
+#: an exchange is a code change in ``src/``, not a value to paste here.
+SUPPORTED_VENUES = ("alpaca",)
+
+#: Whether the money is real. ``mode`` is the word CRED-6 already uses ("our own requested mode, labelled
+#: as ours"), so this adds no new vocabulary: paper is simulated, live is his.
+PAPER_MODE = "paper"
+LIVE_MODE = "live"
+SUPPORTED_MODES = (PAPER_MODE, LIVE_MODE)
 
 PATH_ENV_VAR = "WEAVER_DEVKIT_CREDENTIALS"
 PROFILE_ENV_VAR = "WEAVER_DEVKIT_PROFILE"
@@ -76,6 +85,7 @@ class Profile:
     label: str
     description: str
     venue: str
+    mode: str
     api_key: str
     api_secret: str
     base_url: str
@@ -90,7 +100,8 @@ class Profile:
         """
         return (
             f"profile {self.label} ({self.description}): api_key {len(self.api_key)} bytes, "
-            f"api_secret {len(self.api_secret)} bytes, venue {self.venue}, endpoint {self.base_url}"
+            f"api_secret {len(self.api_secret)} bytes, venue {self.venue} mode {self.mode}, "
+            f"endpoint {self.base_url}"
         )
 
 
@@ -172,8 +183,30 @@ def _assert_not_committable(source: Path) -> None:
         )
 
 
-def _require_paper_venue(name: str, entry: dict, source: Path) -> str:
-    """Return the declared venue, refusing anything that could spend money.
+def _require_known_venue(name: str, entry: dict, source: Path) -> str:
+    """Return the declared exchange, refusing one this repository cannot speak to.
+
+    This check has a consumer, which is what separates it from the base-url field we did not add: an
+    unknown value changes what the run believes it is talking to, so refusing it changes what the program
+    does. That is the test for whether a field in the file earns its place.
+    """
+    venue = str(entry.get("venue") or "").strip().lower()
+    if not venue:
+        raise CredentialError(
+            f'profile {name!r} in {source} has no "venue" field: write venue: "{SUPPORTED_VENUES[0]}". '
+            f"Exchanges this code implements: {', '.join(SUPPORTED_VENUES)}"
+        )
+    if venue not in SUPPORTED_VENUES:
+        raise CredentialError(
+            f"profile {name!r} in {source} declares venue {venue!r}, which is not implemented in this "
+            f"repository (implemented: {', '.join(SUPPORTED_VENUES)}). Adding an exchange is a code change "
+            f"in src/, not a value to paste: nothing here speaks to Alpaca as if it were somewhere else."
+        )
+    return venue
+
+
+def _require_paper_mode(name: str, entry: dict, source: Path) -> str:
+    """Return the declared money mode, refusing anything that could spend money.
 
     Refusing here is cheap and exact: the loader has no live path at all, so a profile declaring
     ``live`` is not something this tool mis-handles later -- it is a profile it must not select. The
@@ -182,19 +215,26 @@ def _require_paper_venue(name: str, entry: dict, source: Path) -> str:
     permission bits -- no code of ours places an order with a ``live`` profile, and a live order stays
     his own instruction at the time.
     """
-    venue = str(entry.get("venue") or "").strip().lower()
-    if not venue:
+    money_mode = str(entry.get("mode") or "").strip().lower()
+    if not money_mode:
         raise CredentialError(
-            f'profile {name!r} in {source} has no "venue" field: write venue: "paper" for a simulated '
-            f'money-free account, or venue: "live" for one that can spend money'
+            f'profile {name!r} in {source} has no "mode" field: write mode: "{PAPER_MODE}" for a simulated '
+            f'money-free account, or mode: "{LIVE_MODE}" for one that can spend money. Known modes: '
+            f"{', '.join(SUPPORTED_MODES)}"
         )
-    if venue != PAPER_VENUE:
+    if money_mode not in SUPPORTED_MODES:
         raise CredentialError(
-            f"profile {name!r} declares venue {venue!r} and this tool has no path for it. Storing it here "
+            f"profile {name!r} in {source} declares mode {money_mode!r}, which is not a mode this tool "
+            f"knows. Known modes: {', '.join(SUPPORTED_MODES)}. Money is never guessed from a typo."
+        )
+    if money_mode != PAPER_MODE:
+        raise CredentialError(
+            f"profile {name!r} declares mode {money_mode!r} and this tool has no path for it. Storing it "
+            f"here "
             f"is the owner's arrangement; using it is not this tool's. Nothing in scripts/devkit places an "
             f"order that spends money, and none will be added without his instruction at the time."
         )
-    return venue
+    return money_mode
 
 
 def load(profile: str | None = None, path: str | os.PathLike[str] | None = None) -> Profile:
@@ -207,10 +247,10 @@ def load(profile: str | None = None, path: str | os.PathLike[str] | None = None)
         )
 
     _assert_not_committable(source)
-    mode = stat.S_IMODE(source.stat().st_mode)
-    if mode & 0o077:
+    perm = stat.S_IMODE(source.stat().st_mode)
+    if perm & 0o077:
         raise CredentialError(
-            f"{source} is readable beyond its owner (mode {mode:o}); chmod 600 it before running"
+            f"{source} is readable beyond its owner (mode {perm:o}); chmod 600 it before running"
         )
 
     raw = _read_json(source)
@@ -228,7 +268,8 @@ def load(profile: str | None = None, path: str | os.PathLike[str] | None = None)
     if not isinstance(entry, dict):
         raise CredentialError(f"profile {name!r} in {source} must be an object")
 
-    venue = _require_paper_venue(name, entry, source)
+    venue = _require_known_venue(name, entry, source)
+    money_mode = _require_paper_mode(name, entry, source)
 
     # CRED-1 as a mechanic, not as prose: "the soak account is never an automation target" lived in the
     # ``what`` string, which this module prints and never reads, so ``--profile soak``,
@@ -255,6 +296,7 @@ def load(profile: str | None = None, path: str | os.PathLike[str] | None = None)
         label=name,
         description=str(entry.get("what") or ""),
         venue=venue,
+        mode=money_mode,
         api_key=str(entry["api_key"]),
         api_secret=str(entry["api_secret"]),
         base_url=PAPER_BASE_URL,
@@ -295,7 +337,8 @@ def enter(profile_name: str, path: str | os.PathLike[str] | None = None) -> Prof
     if entry:
         # An entry that already exists has to say what kind of account it is before we type anything
         # into it. A new one is created as paper for the simple reason that this tool has no other path.
-        _require_paper_venue(profile_name, entry, source)
+        _require_known_venue(profile_name, entry, source)
+        _require_paper_mode(profile_name, entry, source)
 
     key = getpass.getpass(f"api_key for profile '{profile_name}' (hidden): ").strip()
     secret = getpass.getpass(f"api_secret for profile '{profile_name}' (hidden): ").strip()
@@ -308,7 +351,8 @@ def enter(profile_name: str, path: str | os.PathLike[str] | None = None) -> Prof
     entry.update(
         {
             "what": entry.get("what") or profile_name,
-            "venue": entry.get("venue") or PAPER_VENUE,
+            "venue": entry.get("venue") or SUPPORTED_VENUES[0],
+            "mode": entry.get("mode") or PAPER_MODE,
             "api_key": key,
             "api_secret": secret,
         }
@@ -338,11 +382,11 @@ def enter(profile_name: str, path: str | os.PathLike[str] | None = None) -> Prof
     # pair into a protected account (soak, or a live slot he fills) is something he is allowed to do.
     # Saving a value and selecting it to trade with are different acts.
     print(f"  saved into {source} (mode 600); other profiles in the file are untouched")
-    venue = str(entry.get("venue") or "").strip().lower() or "paper"
+    print(f"  profile {profile_name!r} venue {entry.get('venue')} mode {entry.get('mode')}")
     print(
-        f"  profile {profile_name!r} venue {venue}; a new profile is created as paper -- edit the"
+        f'  a new profile is created as venue "{SUPPORTED_VENUES[0]}" mode "{PAPER_MODE}" -- edit those'
     )
-    print("  venue field yourself if this account is something else")
+    print("  two fields yourself if this account is something else")
     if entry.get("devkit_may_trade") is not True:
         print(
             f'  note: {profile_name!r} is not marked "devkit_may_trade": true, so nothing here can '

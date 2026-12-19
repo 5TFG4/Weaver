@@ -24,6 +24,8 @@ nothing can reach ``api.alpaca.markets``.
 
 from __future__ import annotations
 
+from datetime import datetime
+
 import pytest
 
 from src.veda.adapters.alpaca_adapter import AlpacaAdapter
@@ -92,3 +94,51 @@ class TestPaperPathIsUnchanged:
         adapter = AlpacaAdapter(api_key=FAKE_KEY, api_secret=FAKE_SECRET, paper=False)
 
         assert adapter.paper is False
+
+
+class TestPaperModeDialsThePaperHost:
+    """The other half of the guard, which no test pinned until now.
+
+    ``list_trade_activities`` is the hand-rolled HTTP path -- the SDK's own ``paper=`` switch covers the
+    rest -- and it derives its URL from ``self._paper``. Before this test, no file under ``tests/`` named
+    ``PAPER_TRADING_URL`` (measured: grep over ``tests/`` returned nothing), so "a paper run cannot reach
+    the live host" was a reading of ``alpaca_adapter.py:458`` rather than a check. The URL is asserted in
+    full, so a derivation that silently picked ``LIVE_TRADING_URL`` fails here instead of in an account.
+    """
+
+    async def test_paper_mode_builds_the_paper_url_and_nothing_else(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.delenv(OPT_IN_ENV_VAR, raising=False)
+        adapter = AlpacaAdapter(api_key=FAKE_KEY, api_secret=FAKE_SECRET, paper=True)
+        monkeypatch.setattr(adapter, "_require_connection", lambda: None)
+
+        requested: list[str] = []
+
+        class _Response:
+            def raise_for_status(self) -> None:
+                return None
+
+            def json(self) -> list:
+                return []
+
+        class _Client:
+            def __init__(self, **_kwargs: object) -> None:
+                return None
+
+            async def __aenter__(self) -> _Client:
+                return self
+
+            async def __aexit__(self, *_exc: object) -> bool:
+                return False
+
+            async def get(self, url: str, **_kwargs: object) -> _Response:
+                requested.append(url)
+                return _Response()
+
+        monkeypatch.setattr("src.veda.adapters.alpaca_adapter.httpx.AsyncClient", _Client)
+
+        await adapter.list_trade_activities(after=datetime(2026, 12, 19))
+
+        assert requested == [f"{AlpacaAdapter.PAPER_TRADING_URL}/v2/account/activities"]
+        assert all(LIVE_URL not in url for url in requested)
