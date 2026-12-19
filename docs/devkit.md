@@ -53,6 +53,23 @@ use; a real run's artifact carries the `account_id` the venue read back. The fie
 `mode` chooses the host, and what blocks money is `WEAVER_ALLOW_LIVE`, named in
 `docs/CREDENTIALS_AND_ACCOUNTS.md` CRED-7, which nothing in this repository sets.
 
+**Write the host without the `/v2` prefix.** The owner's first paste was
+`https://paper-api.alpaca.markets/v2`, which is how the endpoint appears throughout Alpaca's own examples —
+their request lines really do start `/v2/account` — and for this codebase it is wrong: the adapter appends the
+versioned path itself (`alpaca_adapter.py:458-459` builds `f"{base_url}/v2/account/activities"`, and the SDK
+client appends its own), so a base carrying `/v2` aims at `/v2/v2/...`. The refusal that fires on such a paste
+names the host the mode dials, and the host with no suffix is the one that answers (the read-back
+`ACTIVE / USD / equity …` in today's evidence came from `https://paper-api.alpaca.markets` plus
+`/v2/account`).
+
+**Migrating this file never stages through a second file.** Read it, build the new contents in memory, write a
+temporary file in the same directory, and `os.replace` it -- which is what `--enter` does. A scratch copy held
+to "convert" the file is a second credential file by another name: one was created on 2026-12-19 during the
+one-file migration and removed the same day, and it is worth stating why it was wrong even at mode 600 in a
+directory git cannot reach -- nothing about the copy was checked by this module, so it inherited none of the
+placement rule, the permission check or the "not committable" refusal, and a later session would not know to
+delete it.
+
 **The `devkit_may_trade` mark is CRED-1 as a mechanic, not as prose.** Before it existed, "soak is never
 an automation target" lived in a description string the code printed and never read, so
 `--profile soak`, `WEAVER_DEVKIT_PROFILE=soak`, or one mistyped `default:` line sent a run at the account
