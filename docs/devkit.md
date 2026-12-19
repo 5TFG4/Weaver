@@ -66,8 +66,10 @@ naming the expected host and never the value in the file, because a URL is a pla
 and a refusal must not become the place a pasted secret is printed; refuses a file that is group- or
 world-readable, a profile that omits its `venue`, an empty value, and a file inside a path git would
 commit; prints only lengths and labels, never values; and does not echo the offending line when the JSON is
-malformed. `--enter` runs every check on an existing profile **before** the first hidden prompt, so a
-profile that would be refused on load never costs a paste.
+malformed. `--enter` runs the `venue`, `mode` and `endpoint` checks on an existing profile **before** the
+first hidden prompt, so a profile that could never be loaded never costs a paste. Saving and selecting stay
+different acts: `--enter soak` is allowed and still refuses to load, because CRED-1's mark is about trading,
+not about who may type a value into a slot.
 
 ## Commands
 
