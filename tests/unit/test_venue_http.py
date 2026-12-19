@@ -48,6 +48,11 @@ FAKE_HEADERS = {
     "APCA-API-SECRET-KEY": "FAKE-SECRET-NOT-A-REAL-ONE",
 }
 
+# A redirect target is somebody else's string. A refusal message that quotes it back moves that string into a log,
+# which is the same mistake class as quoting a URL's userinfo -- so the Location carries a recognisable value and a
+# test below insists it does not come back out.
+LOCATION_QUERY = "LOCATION-QUERY-VALUE-NOISE"
+
 
 class _Server(socketserver.ThreadingTCPServer):
     allow_reuse_address = True
@@ -64,7 +69,7 @@ class _Recorder(http.server.BaseHTTPRequestHandler):
             {"path": self.path, "headers": {k.lower(): v for k, v in self.headers.items()}}
         )
         if getattr(type(self), "responds", None) == "redirect":
-            target = f"http://127.0.0.1:{_TARGET_PORT}/steal"
+            target = f"http://127.0.0.1:{_TARGET_PORT}/steal?token={LOCATION_QUERY}"
             self.send_response(302)
             self.send_header("Location", target)
             self.send_header("Content-Length", "0")
@@ -127,7 +132,7 @@ def pair():
 
 
 def test_a_redirect_is_refused_and_the_secret_stops_at_the_first_hop(pair):
-    with pytest.raises(venue_http.RedirectRefused):
+    with pytest.raises(venue_http.RedirectRefused) as excinfo:
         venue_http.send(
             f"{pair['first_url']}/start",
             cleared=venue_http.LOOPBACK_SERVICE,
@@ -142,6 +147,39 @@ def test_a_redirect_is_refused_and_the_secret_stops_at_the_first_hop(pair):
     assert arrived["apca-api-key-id"] == FAKE_HEADERS["APCA-API-KEY-ID"]
 
     assert pair["second"].received == [], f"the pair travelled onward: {pair['second'].received}"
+
+    # A refusal has to be useful without repeating what it was handed: the redirect target is another
+    # party's string, and this message reaches a terminal and a CI log.
+    message = str(excinfo.value)
+    assert "127.0.0.1" in message, "the message no longer says where it stopped"
+    assert LOCATION_QUERY not in message, f"the redirect target's query was quoted back: {message}"
+
+
+def test_a_refusal_never_quotes_the_url_it_was_given(pair):
+    """A refusal message reaches a log and a terminal, and a URL can carry a secret in userinfo or a query.
+
+    Same mistake class the same reviewer caught in the loader's refusal text days earlier: echoing an untrusted
+    value into an error moves it out of a 600 file and into wherever the error is printed.
+    """
+    with pytest.raises(venue_http.OriginNotAllowed) as excinfo:
+        venue_http.send(
+            "http://user:hunter2@127.0.0.1:9/x",
+            cleared=venue_http.DATA_ORIGIN,
+            headers=FAKE_HEADERS,
+        )
+    message = str(excinfo.value)
+    assert "hunter2" not in message, f"a password was echoed into the refusal: {message}"
+
+    with pytest.raises(venue_http.OriginNotAllowed) as excinfo:
+        venue_http.send(
+            f"{pair['first_url']}/quotes?token=QUERY-SECRET-VALUE",
+            cleared=venue_http.DATA_ORIGIN,
+            headers=FAKE_HEADERS,
+        )
+    message = str(excinfo.value)
+    assert "QUERY-SECRET-VALUE" not in message, f"a query secret was quoted back: {message}"
+    assert "127.0.0.1" in message, "the message no longer says where it stopped"
+    assert pair["first"].received == [], "a refused request still went out"
 
 
 def test_the_rig_can_actually_leak(pair):

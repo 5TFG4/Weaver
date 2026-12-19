@@ -167,6 +167,12 @@ def market_ask() -> float | None:
     except Exception as exc:  # noqa: BLE001 - an unread quote is reported, and the press stops honestly
         log(f"venue ask: read unavailable ({type(exc).__name__}: {exc})")
         return None
+    if status != 200:
+        # The read used to be unable to see a status at all: `urlopen` raised on anything non-2xx and the broad
+        # ``except`` turned every HTTP error into "unavailable". Behind this door a status and a body come back, so
+        # the check belongs here -- a 503 whose body happens to be shaped like a quote must not become a price.
+        log(f"venue ask: read unavailable (status {status})")
+        return None
     if not isinstance(payload, dict):
         log(f"venue ask: read unavailable (status {status}, body not a JSON object)")
         return None

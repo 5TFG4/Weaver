@@ -62,15 +62,25 @@ def origin_of(url: str) -> str:
 
     Deliberately narrow: userinfo, a query or a fragment in what is supposed to be an origin is a mistake, and
     comparing the whole URL would make two legitimate requests to the same server look like two origins.
+
+    **A refusal names the origin and never the URL.** These exceptions are printed -- by a press's log line, by a
+    workflow step, by whoever is debugging at the time -- and a URL can carry a password in its userinfo or a token
+    in its query. The same reviewer who found the redirect found this, in the same class as the loader refusal that
+    once quoted a pasted value back. `tests/unit/test_venue_http.py` refuses to let a message repeat either.
     """
     parsed = urllib.parse.urlsplit(url)
     if not parsed.scheme or not parsed.hostname:
-        raise OriginNotAllowed(f"{url!r} is not an origin-carrying URL")
+        raise OriginNotAllowed("not an origin-carrying URL (no scheme or no host)")
     if parsed.username or parsed.password:
         raise OriginNotAllowed(
-            f"{url!r} carries userinfo; a URL we send credentials to never should"
+            f"{_origin_text(parsed)} carries userinfo; a URL we send credentials to never should"
         )
-    host = parsed.hostname.lower()
+    return _origin_text(parsed)
+
+
+def _origin_text(parsed: urllib.parse.SplitResult) -> str:
+    """The safe projection of a parsed URL: scheme, host, port. Never userinfo, path, query or fragment."""
+    host = (parsed.hostname or "").lower()
     netloc = f"[{host}]" if ":" in host else host
     if parsed.port:
         netloc = f"{netloc}:{parsed.port}"
@@ -86,15 +96,23 @@ def service_origin(base_url: str) -> str:
     origin = origin_of(base_url)
     scheme, _, netloc = origin.partition("://")
     if scheme not in {"http", "https"}:
-        raise OriginNotAllowed(f"{base_url!r} is not http(s)")
+        raise OriginNotAllowed(f"{origin} is not http(s)")
     # Bracketed IPv6 keeps its own brackets, so the host is inside them, and a port is outside.
     host = netloc[1:].split("]", 1)[0] if netloc.startswith("[") else netloc.split(":", 1)[0]
     if host not in LOOPBACK_HOSTS:
         raise OriginNotAllowed(
-            f"{base_url!r} is not a loopback service origin (host {host!r}); the service token goes to our own "
-            "local service, and a base URL from the environment does not clear itself"
+            f"{origin} is not a loopback service origin (host {host!r}); the service token goes to our own local "
+            "service, and a base URL from the environment does not clear itself"
         )
     return origin
+
+
+def _safe_origin(url: str) -> str:
+    """`origin_of` without the exception: what a refusal message is allowed to name."""
+    try:
+        return _origin_text(urllib.parse.urlsplit(url))
+    except (ValueError, AttributeError):
+        return "<unparsable URL>"
 
 
 class _RefusingRedirects(urllib.request.HTTPRedirectHandler):
@@ -113,9 +131,11 @@ class _RefusingRedirects(urllib.request.HTTPRedirectHandler):
         _headers,
         newurl,
     ):
+        # Origins, never the full strings: the target of a redirect is another party's text and it can carry a
+        # token in its query -- which is what `test_a_redirect_is_refused...` insists on.
         raise RedirectRefused(
-            f"{req.full_url!r} answered {code} pointing at {newurl!r}; a redirect would carry our headers "
-            "to an origin nobody cleared"
+            f"{_safe_origin(req.full_url)} answered {code} pointing at {_safe_origin(newurl)}; a redirect would "
+            "carry our headers to an origin nobody cleared"
         )
 
 
