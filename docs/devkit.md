@@ -53,20 +53,21 @@ use; a real run's artifact carries the `account_id` the venue read back. The fie
 `mode` chooses the host, and what blocks money is `WEAVER_ALLOW_LIVE`, named in
 `docs/CREDENTIALS_AND_ACCOUNTS.md` CRED-7, which nothing in this repository sets.
 
-**Write the host without the `/v2` suffix.** A suffix is the likeliest mistake, because Alpaca's own examples
-start their request lines `/v2/account`. Today the loader refuses such a value (it compares against the bare
+**Write the host without the `/v2` suffix.** A suffix is the mistake the venue's own documentation invites: its
+examples start their request lines `/v2/account`. Today the loader refuses such a value (it compares against the bare
 host `mode` dials); it also stays wrong for anyone who later makes the field authoritative, because both
 consumers add their own version -- `alpaca_adapter.py:458-459` builds `f"{base_url}/v2/account/activities"`,
 and `alpaca-py` constructs `TradingClient` with `api_version="v2"` and a host chosen from `paper`
-(`alpaca/trading/client.py:78-84`; this repository passes it `paper=` and nothing else). A suffixed base would
+(`alpaca/trading/client.py:78-84`; `connect()` passes the two values and `paper=self._paper`, with no url
+override, `alpaca_adapter.py:221-225`). A suffixed base would
 aim at `/v2/v2/...`. The value in the file is the bare host: `https://paper-api.alpaca.markets`,
 `https://api.alpaca.markets`.
 
 **Migrating this file never stages through a second file.** Read, build in memory, write a temporary file in
 the same directory, `os.replace` -- which is what `--enter` does. That temporary file is part of the atomic
 write; a separate copy kept "to convert" is a second credential file under another name, and nothing checks
-it: no placement rule, no permission check, no refusal of a committable path, and no later session can tell it
-exists or that deleting it is safe.
+it: no placement rule, no permission check, no refusal of a committable path. The loader neither checks nor
+tracks such a copy, so nothing about it says whether it is current or whether deleting it is safe.
 
 **The `devkit_may_trade` mark is CRED-1 as a mechanic, not as prose.** Before it existed, "soak is never
 an automation target" lived in a description string the code printed and never read, so
