@@ -18,9 +18,14 @@
 
 **Which key wins when two exist: unverified.** pydantic-settings is documented to prefer process environment over the `.env` file, but that is third-party behaviour and this line will not be stated without its own source page; until one is cited here, check the running process rather than trusting an ordering. Note also that compose interpolates `${ALPACA_PAPER_API_KEY}` from the calling shell (`docker/docker-compose.dev.yml:18-20`) **and** reads a project `.env` for the same substitution -- one file, two readers, the easiest place to lose track of which key is live.
 
-**The dev machine has no key today, by design.** Its shell has zero `ALPACA_*` variables and no `.env` on disk, and
-the venue tests skip when credentials are absent (`tests/alpaca_helpers.py:12-13`). Every real venue action in
-this project's history has happened inside CI. "Cannot reach the broker locally" is a guard, not a gap.
+**The dev machine now has a credential file, and that retires the older sentence below it.** Read it from
+`scripts/devkit/credentials.py --check`; the placement and the refusal rules are CRED-7. What has not changed is that
+**no process on this box carries `ALPACA_*` at rest** (measured again 2026-12-18 UTC: zero variables in the ambient
+shell, no `.env` in any tree), the venue tests still skip when credentials are absent
+(`tests/alpaca_helpers.py:12-13`), and **no local session has completed a venue conversation yet** -- every real venue
+action in this project's history still happened inside CI. The retired sentence, kept so a reader who cites it is
+corrected rather than contradicted: *"The dev machine has no key today, by design... 'Cannot reach the broker locally'
+is a guard, not a gap."* It was true when written and the owner has since asked for local runs instead.
 
 ## 2) Two accounts, split by blast radius rather than by importance
 
@@ -62,6 +67,7 @@ isolation, which is the lane's whole purpose, to save paper orders.
 | CRED-4 | Leave the lane's six account-wide cleanups alone; visibility, not optimisation | Reviewer, 2026-12-01 UTC |
 | CRED-5 | A press prints the venue account raw before it starts, and draws no residue conclusion from an empty read | Reviewer, 2026-12-01 UTC, with the measured basis above |
 | CRED-6 | Reports name the account they ran against: venue-returned status, currency and cash, plus **our own requested mode, labelled as ours**. **The venue cannot prove a key's nature** -- the account schema carries no `paper` attribute ([OpenAPI reference](https://docs.alpaca.markets/us/reference/getaccount-1.md#1)) and `PAPER_ONLY` is only a status value, not a paper-vs-live test; the base URL stays out of the line because nothing in our code reads it (F-8). Never any credential, not even a fragment. | Reviewer, 2026-12-01 UTC; **print implemented, venue flag answered no** |
+| CRED-7 | Profile slot names are fixed as `lane` (default, disposable paper account) and `soak` (protected paper account, read-only to our automation). Use the same slot name in JSON profile keys, run selection, logs, and documentation. Broker nicknames are separate: the owner may rename them in the broker dashboard, with the previous nickname recorded as `was:`; this does not rename a slot or change its permissions. Account identity comes from the authenticated venue-returned `account_id`, not a nickname. Any future slot-name change requires a new decision in this register, not an incidental rename. **Read-only above means a usage convention, not a read-only key.** Two placement facts travel with the slots because the reader needs them to judge what the file protects: it sits outside every git working tree on host storage (`/d/Projects/lattice/anchor/weaver/credentials.json` -- Windows `D:\Projects\lattice\anchor\weaver\credentials.json`) and is deliberately retained configuration, not cleanable run noise; `scripts/devkit/credentials.py` refuses to read or write a file git could commit. **The mode it enforces (600) is what the guest sees; the anchor is `virtiofs`, where no POSIX mode exists, so nothing here claims the placement hides a value from whoever owns that machine.** | Reviewer (Astra), 2026-12-19 UTC -- **names sealed, no further rename rounds**; placement owner-ruled 2026-12-18 UTC |
 
 ## 5) What is not true yet
 
