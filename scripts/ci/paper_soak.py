@@ -878,10 +878,26 @@ def write_evidence() -> None:
 # ------------------------------------------------------------------ main -----------------------
 
 
+def _venue_note() -> str:
+    """Where this run's orders actually go, read from the code that dials the host.
+
+    This line used to print ``os.environ.get("ALPACA_PAPER_BASE_URL")``. Measured 2026-12-19: nothing in
+    this repository reads that variable -- the host is ``AlpacaAdapter.PAPER_TRADING_URL``, picked by the
+    adapter's ``paper=`` flag -- so a summary could have printed a loopback URL for a run that had in
+    fact authenticated to the real host. An artifact may not print a string it is not using; the account
+    identity belongs beside this line as a venue read-back, not as a name asserted from a file.
+    """
+    try:
+        from veda.adapters.alpaca_adapter import AlpacaAdapter
+    except Exception as exc:  # say what could not be read rather than guess an endpoint
+        return f"adapter constant unreadable in this process ({type(exc).__name__})"
+    return f"{AlpacaAdapter.PAPER_TRADING_URL} (adapter constant, paper mode)"
+
+
 def main() -> int:
     log(
         f"config: strategy=sma-crossover symbol={SYMBOL} timeframe={TIMEFRAME} qty={QTY} "
-        f"soak={SOAK_MINUTES}min poll={POLL_SECONDS}s cut={CUT_SECONDS}s venue={os.environ.get('ALPACA_PAPER_BASE_URL', 'unset')}"
+        f"soak={SOAK_MINUTES}min poll={POLL_SECONDS}s cut={CUT_SECONDS}s venue={_venue_note()}"
     )
     if not wait_for("/healthz ready", lambda: api("GET", "/api/v1/healthz")[0] == 200, 180):
         raise SystemExit("the service never came up: /api/v1/healthz never returned 200")

@@ -128,7 +128,21 @@ jobs:
           # Probe 4 (run 49733857767) is the measurement: its log carries no line naming the account, so
           # "which account produced this" had to be inferred from the guard's script text -- inference,
           # not a reading.
-          echo "Authenticated from ALPACA_TEST_API_KEY (test-paper, per CRED-2) -- key length ${#ALPACA_TEST_API_KEY}"
+          # The account is READ, not asserted: an earlier revision of this line printed the literal
+          # "test-paper", which is a nickname on a dashboard someone may rename, and a nickname is not
+          # evidence (CRED-6). account_id is what the venue says it is. One GET, no order, no cost.
+          echo "Authenticated from ALPACA_TEST_API_KEY (length ${#ALPACA_TEST_API_KEY}) / ALPACA_TEST_API_SECRET (length ${#ALPACA_TEST_API_SECRET})"
+          ACCOUNT_JSON=$(curl -fsS -m 20 \
+            -H "APCA-API-KEY-ID: $ALPACA_TEST_API_KEY" \
+            -H "APCA-API-SECRET-KEY: $ALPACA_TEST_API_SECRET" \
+            https://paper-api.alpaca.markets/v2/account 2>/dev/null || true)
+          ACCOUNT_ID=$(printf '%s' "$ACCOUNT_JSON" | tr -d ' \n' | grep -o '"account_id":"[^"]*"' | cut -d'"' -f4)
+          if [ -z "$ACCOUNT_ID" ]; then
+            echo "REAL FAILURE: the venue did not answer /v2/account, so this run cannot say which account it used."
+            echo "Refusing to run -- an artifact that cannot name its account is not evidence."
+            exit 1
+          fi
+          echo "Broker account behind this session: account_id=$ACCOUNT_ID (read back from paper-api /v2/account)"
 
       - uses: actions/checkout@v6
 
