@@ -168,7 +168,11 @@ def _require_paper_venue(name: str, entry: dict, source: Path) -> str:
     """Return the declared venue, refusing anything that could spend money.
 
     Refusing here is cheap and exact: the loader has no live path at all, so a profile declaring
-    ``live`` is not something this tool mis-handles later -- it is a file the tool must not read.
+    ``live`` is not something this tool mis-handles later -- it is a profile it must not select. The
+    owner's ruling 2026-12-19 stores a real-money pair in this same file so no later session asks him
+    for it again, and that is fine: storage is not a path. The guard lives here, not in the file's
+    permission bits -- no code of ours places an order with a ``live`` profile, and a live order stays
+    his own instruction at the time.
     """
     venue = str(entry.get("venue") or "").strip().lower()
     if not venue:
@@ -178,9 +182,9 @@ def _require_paper_venue(name: str, entry: dict, source: Path) -> str:
         )
     if venue != PAPER_VENUE:
         raise CredentialError(
-            f"profile {name!r} declares venue {venue!r} and this tool has no path for it. Real-money "
-            f"keys belong to the two mode-600 files on the deployment host, never to this file and never "
-            f"to this box; nothing here can place an order that spends money."
+            f"profile {name!r} declares venue {venue!r} and this tool has no path for it. Storing it here "
+            f"is the owner's arrangement; using it is not this tool's. Nothing in scripts/devkit places an "
+            f"order that spends money, and none will be added without his instruction at the time."
         )
     return venue
 

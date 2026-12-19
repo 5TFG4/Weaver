@@ -302,7 +302,7 @@ def test_a_profile_that_does_not_declare_its_account_type_is_refused(tmp_path: P
     assert "venue" in str(excinfo.value)
 
 
-def test_a_live_profile_is_refused_and_told_where_its_keys_belong(tmp_path: Path) -> None:
+def test_a_live_profile_is_refused_without_editing_the_owner_about_storage(tmp_path: Path) -> None:
     entry = dict(_one_profile()["lane"])
     entry["venue"] = "live"
     path = _write(tmp_path, {"lane": entry})
@@ -311,7 +311,12 @@ def test_a_live_profile_is_refused_and_told_where_its_keys_belong(tmp_path: Path
         creds.load("lane", path)
 
     message = str(excinfo.value)
-    assert "no path for it" in message and "deployment host" in message
+    # What the refusal must claim: this tool has no spending path. Where the owner keeps a real-money pair
+    # is his arrangement (ruled 2026-12-19), and an earlier wording of this message told him that storage
+    # was wrong -- this assertion is what stops that sentence from coming back.
+    assert "no path for it" in message
+    assert "spends money" in message
+    assert "never to this file" not in message
 
 
 def test_enter_refuses_a_live_profile_before_it_asks_for_anything(
