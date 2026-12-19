@@ -146,6 +146,24 @@ class TestOneDispatchOnePress:
 class TestPricingComesFromTheVenue:
     """A quote that cannot be read is reported; it is never guessed at."""
 
+    def _stub_ask(self, monkeypatch: pytest.MonkeyPatch, module, payload: dict) -> list[dict]:
+        """Replace the one door the quote read goes through, and record that it was actually used.
+
+        The seam here used to be ``urllib.request.urlopen``. When the read moved behind ``venue_http.send`` (rule R4
+        of ``docs/ENDPOINT_OVERRIDE_PLAN.md``), stubbing the old name kept the two negative tests green **by
+        accident** -- a real unauthenticated request went out to the venue, came back 401, and read as
+        "unavailable" for a reason nothing in the test controlled. Recording the call is what stops that class of
+        green, and the clearance the caller passes is asserted too, because that argument is now part of the rule.
+        """
+        calls: list[dict] = []
+
+        def fake_send(url, *, cleared, headers=None, **_kwargs):
+            calls.append({"url": url, "cleared": cleared})
+            return 200, payload
+
+        monkeypatch.setattr(module.venue_http, "send", fake_send)
+        return calls
+
     def test_missing_credentials_read_as_unavailable(self, monkeypatch: pytest.MonkeyPatch) -> None:
         module = _load_press(monkeypatch)
         monkeypatch.delenv("QUOTE_KEY", raising=False)
@@ -158,47 +176,27 @@ class TestPricingComesFromTheVenue:
         module = _load_press(monkeypatch)
         monkeypatch.setenv("QUOTE_KEY", "k")
         monkeypatch.setenv("QUOTE_SECRET", "s")
-        payload = json.dumps({"quotes": {"ETH/USD": {"ap": 1}}}).encode()
-        monkeypatch.setattr(
-            module.urllib.request, "urlopen", lambda *_a, **_k: _FakeResponse(payload)
-        )
+        calls = self._stub_ask(monkeypatch, module, {"quotes": {"ETH/USD": {"ap": 1}}})
         assert module.market_ask() is None
+        assert calls and calls[0]["cleared"] == module.venue_http.DATA_ORIGIN
 
     def test_a_non_positive_ask_is_not_a_price(self, monkeypatch: pytest.MonkeyPatch) -> None:
         module = _load_press(monkeypatch)
         monkeypatch.setenv("QUOTE_KEY", "k")
         monkeypatch.setenv("QUOTE_SECRET", "s")
-        payload = json.dumps({"quotes": {module.SYMBOL: {"ap": 0}}}).encode()
-        monkeypatch.setattr(
-            module.urllib.request, "urlopen", lambda *_a, **_k: _FakeResponse(payload)
-        )
+        calls = self._stub_ask(monkeypatch, module, {"quotes": {module.SYMBOL: {"ap": 0}}})
         assert module.market_ask() is None
+        assert calls and calls[0]["cleared"] == module.venue_http.DATA_ORIGIN
 
     def test_a_real_ask_comes_back_as_a_number(self, monkeypatch: pytest.MonkeyPatch) -> None:
         module = _load_press(monkeypatch)
         monkeypatch.setenv("QUOTE_KEY", "k")
         monkeypatch.setenv("QUOTE_SECRET", "s")
-        payload = json.dumps({"quotes": {module.SYMBOL: {"ap": 60300.5, "t": 1}}}).encode()
-        monkeypatch.setattr(
-            module.urllib.request, "urlopen", lambda *_a, **_k: _FakeResponse(payload)
+        calls = self._stub_ask(
+            monkeypatch, module, {"quotes": {module.SYMBOL: {"ap": 60300.5, "t": 1}}}
         )
         assert module.market_ask() == 60300.5
-
-
-class _FakeResponse:
-    """The smallest thing ``urlopen`` can be replaced with: a context-managed byte body."""
-
-    def __init__(self, body: bytes) -> None:
-        self._body = body
-
-    def __enter__(self) -> _FakeResponse:
-        return self
-
-    def __exit__(self, *_exc: object) -> None:
-        return None
-
-    def read(self) -> bytes:
-        return self._body
+        assert calls and calls[0]["cleared"] == module.venue_http.DATA_ORIGIN
 
 
 class TestTheTimeInForceIsOneTheVenueAccepts:

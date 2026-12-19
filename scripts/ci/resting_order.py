@@ -41,6 +41,12 @@ import urllib.parse
 import urllib.request
 from typing import Any
 
+# The one door every secret leaves through, one directory over. These scripts run as files, not as a package, so
+# the sibling import goes through the script's own directory.
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+import venue_http  # noqa: E402
+
 SYMBOL = os.environ.get("RESTING_SYMBOL", "BTC/USD")
 # Notional has to clear the venue's own floor (it writes $10 into its rejection text, code
 # 40310000 -- see the paper-run job's comment). The limit price is half the venue ask, so the
@@ -80,22 +86,16 @@ def dump(label: str, payload: Any) -> None:
 
 def api(method: str, path: str, body: dict[str, Any] | None = None) -> tuple[int, Any]:
     """One call to the running service, authenticated the way the routes require."""
+    # Through `venue_http`, not `urlopen`: this carries our own service token, and a redirect would carry it to an
+    # origin nobody cleared (rule R4, `docs/ENDPOINT_OVERRIDE_PLAN.md`).
     data = None if body is None else json.dumps(body).encode()
-    request = urllib.request.Request(
+    return venue_http.send(
         f"{BASE_URL}{path}",
-        method=method,
-        data=data,
+        cleared=venue_http.LOOPBACK_SERVICE,
         headers={"X-API-Key": TOKEN, "Content-Type": "application/json"},
+        method=method,
+        body=data,
     )
-    try:
-        with urllib.request.urlopen(request, timeout=30) as response:
-            return response.status, json.loads(response.read() or b"null")
-    except urllib.error.HTTPError as exc:
-        raw = exc.read()
-        try:
-            return exc.code, json.loads(raw or b"null")
-        except json.decoder.JSONDecodeError:
-            return exc.code, raw.decode(errors="replace")
 
 
 def venue_open_orders() -> list[dict[str, Any]] | None:
@@ -156,14 +156,19 @@ def market_ask() -> float | None:
         "https://data.alpaca.markets/v1beta3/crypto/us/latest/quotes?symbols="
         + urllib.parse.quote(SYMBOL)
     )
-    request = urllib.request.Request(
-        url, headers={"APCA-API-KEY-ID": key, "APCA-API-SECRET-KEY": secret}
-    )
     try:
-        with urllib.request.urlopen(request, timeout=30) as response:
-            payload = json.loads(response.read() or b"{}")
+        # Cleared for the fixed data origin, and a redirect off it is refused rather than followed: this carries
+        # the venue pair (rule R4).
+        status, payload = venue_http.send(
+            url,
+            cleared=venue_http.DATA_ORIGIN,
+            headers={"APCA-API-KEY-ID": key, "APCA-API-SECRET-KEY": secret},
+        )
     except Exception as exc:  # noqa: BLE001 - an unread quote is reported, and the press stops honestly
         log(f"venue ask: read unavailable ({type(exc).__name__}: {exc})")
+        return None
+    if not isinstance(payload, dict):
+        log(f"venue ask: read unavailable (status {status}, body not a JSON object)")
         return None
     quotes = payload.get("quotes")
     if not isinstance(quotes, dict):

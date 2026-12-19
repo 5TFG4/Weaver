@@ -49,9 +49,13 @@ import signal
 import subprocess
 import sys
 import time
-import urllib.error
-import urllib.request
 from typing import Any
+
+# The one door every secret leaves through, one directory over. These scripts run as files, not as a package, so
+# the sibling import goes through the script's own directory.
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+import venue_http  # noqa: E402
 
 SYMBOL = os.environ.get("SOAK_SYMBOL", "BTC/USD")
 TIMEFRAME = os.environ.get("SOAK_TIMEFRAME", "1m")
@@ -93,23 +97,21 @@ def dump(label: str, payload: Any) -> None:
 
 
 def api(method: str, path: str, body: dict[str, Any] | None = None) -> tuple[int, Any]:
-    """One call to the running service, authenticated the way the routes require."""
+    """One call to the running service, authenticated the way the routes require.
+
+    Through `venue_http` rather than `urlopen`: this carries our own service token, and a redirect would carry it to
+    an origin nobody cleared (rule R4, `docs/ENDPOINT_OVERRIDE_PLAN.md`). The refusals surface as the transport-error
+    shape this soak already treats as an observation, so a cleared-origin refusal is reported, not raised away.
+    """
     data = None if body is None else json.dumps(body).encode()
-    request = urllib.request.Request(
-        f"{BASE_URL}{path}",
-        method=method,
-        data=data,
-        headers={"X-API-Key": TOKEN, "Content-Type": "application/json"},
-    )
     try:
-        with urllib.request.urlopen(request, timeout=30) as response:
-            return response.status, json.loads(response.read() or b"null")
-    except urllib.error.HTTPError as exc:
-        raw = exc.read()
-        try:
-            return exc.code, json.loads(raw or b"null")
-        except json.decoder.JSONDecodeError:
-            return exc.code, raw.decode(errors="replace")
+        return venue_http.send(
+            f"{BASE_URL}{path}",
+            cleared=venue_http.LOOPBACK_SERVICE,
+            headers={"X-API-Key": TOKEN, "Content-Type": "application/json"},
+            method=method,
+            body=data,
+        )
     except Exception as exc:  # noqa: BLE001 - during the cut, transport errors are the observation
         return 0, f"transport error: {type(exc).__name__}: {exc}"
 
