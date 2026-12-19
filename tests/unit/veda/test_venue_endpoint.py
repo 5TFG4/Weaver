@@ -248,18 +248,86 @@ async def test_a_live_adapter_dials_the_live_host_it_was_cleared_for(
 # --------------------------------------------------------------------------------------
 
 
-def test_the_factory_passes_the_credentials_base_url_into_the_adapter(clients: dict):
-    """The line F-8 names (`factory.py:31-36`) used to drop this argument; this test is the clause's closure."""
-    credentials = AlpacaCredentials(
-        api_key=FAKE_KEY, api_secret=FAKE_SECRET, base_url=PAPER_HOST, is_paper=True
+def test_the_factory_passes_the_credentials_base_url_and_cannot_silently_drop_it(clients: dict):
+    """F-8's base-url clause, closed by a test that would have failed while the argument was dropped.
+
+    The first version of this test passed a paper credential holding the paper host, which is what the adapter
+    resolves to when it is given nothing -- so it stayed green with the factory still discarding the argument, and
+    the review round caught that. The claim here has to be one the paper profile *cannot* dial: dropping the
+    argument then turns a refusal into a success, which is the difference the test needs to see.
+    """
+    live_claim = AlpacaCredentials(
+        api_key=FAKE_KEY, api_secret=FAKE_SECRET, base_url=LIVE_HOST, is_paper=True
     )
-    adapter = create_alpaca_adapter(credentials)
-    assert adapter.resolved_base_url == PAPER_HOST
+    with pytest.raises(VedaError):
+        create_alpaca_adapter(live_claim)
+    assert clients["trading"] == []
+
+    # And the positive direction, with a claim that is only correct after normalisation: a dropped argument would
+    # still resolve to the default here, so this half is about the value the adapter reports, not about money.
+    paper_claim = AlpacaCredentials(
+        api_key=FAKE_KEY, api_secret=FAKE_SECRET, base_url=f"{PAPER_HOST}/v2", is_paper=True
+    )
+    assert create_alpaca_adapter(paper_claim).resolved_base_url == PAPER_HOST
 
 
 def test_no_base_url_means_todays_constant_so_every_existing_call_site_is_unchanged(clients: dict):
     adapter = _adapter(paper=True)
     assert adapter.resolved_base_url == PAPER_HOST
+
+
+@pytest.mark.parametrize(
+    "claimed,secret_fragment",
+    [
+        ("https://paper-api.alpaca.markets/SECRET-PATH", "SECRET-PATH"),
+        ("https://paper-api.alpaca.markets/v2/v2", "/v2/v2"),
+        ("https://paper-api.alpaca.markets?token=QUERY-SECRET-VALUE", "QUERY-SECRET-VALUE"),
+        ("https://user:hunter2@paper-api.alpaca.markets", "hunter2"),
+        ("https://paper-api.alpaca.markets:8443", "8443"),
+        ("https://evil.example", "evil.example"),
+        ("FAKE-SECRET-NOT-A-URL", "FAKE-SECRET-NOT-A-URL"),
+    ],
+)
+def test_a_refusal_quotes_neither_the_value_nor_a_piece_of_it(claimed, secret_fragment):
+    """The mistake class this review has now caught in three of my own commits.
+
+    A refusal is printed -- CI log, terminal, run summary -- and the refused string is exactly the kind of text a
+    person pastes a token into. Naming the *shape* that is wrong is enough for the reader, because the message also
+    names the one value that would have been accepted.
+    """
+    with pytest.raises(VedaError) as refused:
+        resolve_trading_base_url(paper=True, claimed=claimed)
+    message = str(refused.value)
+    assert secret_fragment not in message, f"a refused value was echoed: {message}"
+    assert PAPER_HOST in message, "the message no longer says what would have been accepted"
+
+
+def test_a_bad_port_is_a_refusal_and_not_a_crash():
+    """`.port` is a property that raises ValueError; the first version let that out as a bare crash.
+
+    A caller that catches the endpoint refusal -- which is what every operator-facing path does -- would have seen
+    an unhandled ValueError instead, and the message would have been the standard library's, naming the host.
+    """
+    with pytest.raises(VedaError):
+        resolve_trading_base_url(paper=True, claimed="https://paper-api.alpaca.markets:bogus")
+
+
+async def test_the_activities_read_states_that_it_does_not_follow_redirects(
+    monkeypatch: pytest.MonkeyPatch, clients: dict
+):
+    """R4 in the product, stated rather than inherited.
+
+    `httpx` defaults `follow_redirects` to False today, and a default that is not written down is a behaviour a
+    later edit or a version bump can change without this file noticing. The headers on this request are the venue
+    pair; if they ever rode a redirect, the destination would be whoever the venue's server points at.
+    """
+    adapter = _adapter(paper=True)
+    await adapter.connect()
+    await adapter.list_trade_activities(after=datetime(2026, 1, 1, tzinfo=UTC))
+
+    built = [call for call in clients["http"] if "constructor" in call]
+    assert built, "no HTTP client was constructed, so this test is watching the wrong thing"
+    assert built[0]["constructor"].get("follow_redirects") is False, built[0]["constructor"]
 
 
 async def test_the_historical_data_client_still_dials_the_constant_data_host(clients: dict):

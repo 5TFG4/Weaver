@@ -264,35 +264,48 @@ def normalise_trading_endpoint(name: str, claimed: object, source: Path, money_m
     (it loads keys before any dependency is installed), so the two are kept equal by
     ``tests/unit/test_devkit_credentials.py``, which runs both over the same inputs.
 
-    A refusal never prints the claimed value: a URL is where people put credentials, and a message about a host
-    must not become the place a pasted secret is printed.
+    A refusal never prints the claimed value, and never prints a *part* of it either. The first version of this
+    function hand-split the string and printed the leading token as the offending scheme, which for a pasted secret
+    with no ``://`` in it meant the secret went to the terminal; the review round caught it. Same rule as the
+    adapter: name the shape that is wrong, name the one accepted value, quote nothing else.
     """
     expected = MODE_BASE_URL[money_mode]
-    text = str(claimed).strip().rstrip("/").lower()
-    if text.endswith("/v2"):
-        text = text[: -len("/v2")]
-
-    scheme, _, rest = text.partition("://")
-    hostport = rest.split("/", 1)[0]
-    userinfo, _, hostport = hostport.rpartition("@") if "@" in hostport else ("", "", hostport)
-    host = hostport.split(":", 1)[0]
+    raw = str(claimed).strip().rstrip("/").lower()
+    if raw.endswith("/v2"):
+        raw = raw[: -len("/v2")]
 
     def refuse(why: str) -> CredentialError:
         return CredentialError(
-            f'profile {name!r} in {source} has an "endpoint" that is refused: {why}. The value is not printed '
-            f"here on purpose -- a URL is a place people put credentials, and a refusal must not become the place "
-            f'a pasted secret is printed. The only accepted host for mode "{money_mode}" is '
-            f"{expected}, with or without its /v2 suffix."
+            f'profile {name!r} in {source} has an "endpoint" that is refused: {why}. The refused value is not '
+            f"printed here on purpose -- a URL is where people put credentials, and this message is printed to a "
+            f'terminal and into logs. The only accepted value for mode "{money_mode}" is {expected}, with or '
+            f"without its /v2 suffix."
         )
 
+    # Parsed, never hand-split. The first version cut the string at ``://`` and ``/`` and threw the remainder away,
+    # which quietly accepted a path, a query and a doubled ``/v2`` that the adapter refuses -- two implementations
+    # of one rule, drifting. Same parser, same checks, same order as ``resolve_trading_base_url``, and
+    # ``test_the_loader_and_the_adapter_agree_on_every_endpoint_shape`` is what keeps it true.
+    try:
+        parsed = urlsplit(raw)
+        port = parsed.port  # a property that raises for a non-numeric port; read inside the guard
+    except ValueError:
+        raise refuse("it cannot be read as an https origin")
+
+    scheme = (parsed.scheme or "").lower()
+    host = (parsed.hostname or "").lower()
     if scheme != "https":
-        raise refuse(f"scheme {scheme or '(none)'} is not https")
-    if userinfo:
+        raise refuse("it is not an https origin")
+    if parsed.username or parsed.password:
         raise refuse("it carries userinfo")
-    if ":" in hostport.rpartition("@")[2]:
+    if port is not None:
         raise refuse("it names a port")
+    if parsed.path not in ("", "/"):
+        raise refuse("it carries a path; the version segment is added by the client")
+    if parsed.query or parsed.fragment:
+        raise refuse("it carries a query or fragment")
     if host != urlsplit(expected).hostname:
-        raise refuse("it is not the host this mode dials")
+        raise refuse("it is not the venue's own host for this mode")
     return expected
 
 

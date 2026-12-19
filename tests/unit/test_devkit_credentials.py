@@ -616,10 +616,16 @@ def test_the_endpoint_a_profile_declares_is_the_one_it_loads_with(tmp_path: Path
         "https://api.alpaca.markets/v2",
         "http://paper-api.alpaca.markets",
         "https://paper-api.alpaca.markets:8443",
+        "https://paper-api.alpaca.markets:bogus",
         "https://user:pw@paper-api.alpaca.markets",
         "https://paper-api.alpaca.markets.evil.example",
         "https://evil.example",
+        "https://paper-api.alpaca.markets/SECRET-PATH",
+        "https://paper-api.alpaca.markets/v2/v2",
+        "https://paper-api.alpaca.markets/v2?token=QUERY-SECRET-VALUE",
+        "https://paper-api.alpaca.markets#frag",
         "not-a-url",
+        "FAKE-SECRET-NOT-A-URL",
     ],
 )
 def test_the_loader_and_the_adapter_agree_on_every_endpoint_shape(claimed: str) -> None:
@@ -629,6 +635,12 @@ def test_the_loader_and_the_adapter_agree_on_every_endpoint_shape(claimed: str) 
     -- so the rule is written twice. Every shape either both accept, returning the same origin, or both refuse.
     This is the test that makes the duplication survivable; without it the two drift and the file stops meaning
     what the trading code does.
+
+    The shapes below are not decorative padding. The first version of this pin passed while the loader hand-split
+    the string and discarded the remainder: it accepted a path, a query, a fragment and a doubled ``/v2`` that the
+    adapter refused, and a review round had to find that. The diagnostic is assembled from verdict strings
+    computed before the assert for the same reason -- an earlier revision named variables that were never assigned
+    on the branch that raised, so the failure most worth reading crashed while formatting.
     """
     from src.veda.adapters.alpaca_adapter import TradingEndpointRefused, resolve_trading_base_url
 
@@ -636,26 +648,26 @@ def test_the_loader_and_the_adapter_agree_on_every_endpoint_shape(claimed: str) 
         expected = creds.MODE_BASE_URL[money_mode]
         paper = money_mode == "paper"
 
-        loader_error: creds.CredentialError | None = None
         try:
-            loader_result = creds.normalise_trading_endpoint(
-                "lane", claimed, Path("test"), money_mode
-            )
-        except creds.CredentialError as exc:
-            loader_error = exc
+            loader_verdict = f"accept {creds.normalise_trading_endpoint('lane', claimed, Path('test'), money_mode)}"
+        except creds.CredentialError:
+            loader_verdict = "refuse"
 
-        adapter_error: TradingEndpointRefused | None = None
         try:
-            adapter_result = resolve_trading_base_url(paper=paper, claimed=claimed)
-        except TradingEndpointRefused as exc:
-            adapter_error = exc
+            adapter_verdict = f"accept {resolve_trading_base_url(paper=paper, claimed=claimed)}"
+        except TradingEndpointRefused:
+            adapter_verdict = "refuse"
 
-        assert (loader_error is None) == (adapter_error is None), (
-            f"{claimed!r} as {money_mode}: loader said {loader_result if loader_error else 'refused'}, "
-            f"adapter said {adapter_result if adapter_error else 'refused'}"
+        assert loader_verdict == adapter_verdict, (
+            f"{claimed!r} as {money_mode}: loader said {loader_verdict}, adapter said {adapter_verdict}"
         )
-        if loader_error is None:
-            assert loader_result == adapter_result == expected
+        if loader_verdict == f"accept {expected}":
+            # Round trip: a value the rule accepts has to still be accepted after the rule has rewritten it, or
+            # the normalised value stored in the file would be one the next load refuses.
+            assert (
+                creds.normalise_trading_endpoint("lane", expected, Path("test"), money_mode)
+                == expected
+            )
 
 
 def test_a_plain_http_endpoint_is_refused_because_a_key_would_travel_unencrypted(
@@ -687,26 +699,39 @@ def test_the_two_host_constants_agree_with_the_adapter() -> None:
     }
 
 
-def test_a_rejected_endpoint_does_not_echo_what_was_pasted_into_it(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    "claimed,secret_fragment",
+    [
+        ("https://weaver:hunter2sup3rsecret@paper-api.alpaca.markets", "hunter2sup3rsecret"),
+        ("https://paper-api.alpaca.markets/SECRET-PATH", "SECRET-PATH"),
+        ("https://paper-api.alpaca.markets/v2/v2", "/v2/v2"),
+        ("https://paper-api.alpaca.markets?token=QUERY-SECRET-VALUE", "QUERY-SECRET-VALUE"),
+        # The case a review round found in the second version: with no ``://`` in the paste, the hand-split string's
+        # leading token was printed as the offending scheme -- so a pasted secret went straight to the terminal.
+        ("FAKE-SECRET-NOT-A-URL", "FAKE-SECRET-NOT-A-URL"),
+        ("https://paper-api.alpaca.markets:bogus", "bogus"),
+    ],
+)
+def test_a_rejected_endpoint_does_not_echo_what_was_pasted_into_it(
+    tmp_path: Path, claimed: str, secret_fragment: str
+) -> None:
     """A refusal about a host prints the host we expected, never the string that arrived.
 
     The field is untrusted input the moment it is in the file, and a URL is a place people put credentials:
     ``https://user:hunter2@host`` is ordinary URL syntax. The CLI prints this refusal to stderr, so
     echoing the claim would move a secret out of a 600 file and into a terminal scrollback, a CI log, or
-    the agent's context -- the line this module already draws by printing lengths instead of values. The
-    first version of the guard echoed it verbatim, and the review round on PR #93 reproduced that.
+    the agent's context -- the line this module already draws by printing lengths instead of values. Two versions
+    of this guard have echoed a piece of the claim anyway (PR #93: the whole value; PR #97: the leading token,
+    whenever the paste had no scheme), which is why this is a table now rather than one case.
     """
-    path = _write(
-        tmp_path,
-        _one_profile(endpoint="https://weaver:hunter2sup3rsecret@paper-api.alpaca.markets"),
-    )
+    path = _write(tmp_path, _one_profile(endpoint=claimed))
 
     with pytest.raises(creds.CredentialError) as refused:
         creds.load("lane", path)
 
     message = str(refused.value)
     assert creds.PAPER_BASE_URL in message
-    assert "hunter2sup3rsecret" not in message
+    assert secret_fragment not in message, f"the refusal quoted the paste back: {message}"
     assert "weaver:" not in message
 
 

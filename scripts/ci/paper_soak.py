@@ -49,8 +49,8 @@ import signal
 import subprocess
 import sys
 import time
+from pathlib import Path
 from typing import Any
-from urllib.parse import urlsplit
 
 # The one door every secret leaves through, one directory over. These scripts run as files, not as a package, so
 # the sibling import goes through the script's own directory.
@@ -581,30 +581,14 @@ def cut_network(run_id: str) -> None:
             f"{exc}), so it could not be put back afterwards"
         )
         return
-    # A drill that blackholes a host nobody dials tests nothing. Since `docs/ENDPOINT_OVERRIDE_PLAN.md` R1 the
-    # trading host is whatever the operator's `ALPACA_PAPER_BASE_URL` resolves to, so the cut list is built from
-    # the same function the adapter uses rather than from the constants alone. Resolved here, at cut time, because
-    # a failure is something this drill reports through NOT_COVERED rather than at import.
-    cut_hosts = list(VENUE_HOSTS)
-    try:
-        try:
-            from veda.adapters.alpaca_adapter import resolve_trading_base_url  # type: ignore[import-not-found]
-        except ImportError:
-            from src.veda.adapters.alpaca_adapter import resolve_trading_base_url  # type: ignore[import-not-found]
-
-        resolved = resolve_trading_base_url(
-            paper=True, claimed=os.environ.get("ALPACA_PAPER_BASE_URL") or None
-        )
-        resolved_host = urlsplit(resolved).hostname
-        if resolved_host and resolved_host not in cut_hosts:
-            cut_hosts.append(resolved_host)
-            log(f"cut list gained the operator's trading host: {resolved_host}")
-    except Exception as exc:  # noqa: BLE001 - the drill states what it did not cover instead of guessing
-        NOT_COVERED.append(
-            f"the network-cut drill -- the configured trading host could not be resolved "
-            f"({type(exc).__name__}: {exc}), so only the built-in hosts were blackholed"
-        )
-    hosts_lines = "".join(f"127.0.0.1 {h}\n" for h in cut_hosts)
+    # The target set is these constants, and it does not need the operator's host added to it: rule R2 of
+    # `docs/ENDPOINT_OVERRIDE_PLAN.md` restricts a configured endpoint to the venue's own trading hosts, both of
+    # which are already listed above, along with the data host. (An earlier revision of this line resolved the
+    # configured host at cut time through the adapter; the review round showed the import cannot resolve when this
+    # file is run as a script -- `sys.path[0]` is `scripts/ci`, not the repository root -- so it reported a
+    # coverage gap on every run instead of cutting anything extra. The correct finding was that no extra host is
+    # reachable under R2, which the constant list already expresses.)
+    hosts_lines = "".join(f"127.0.0.1 {h}\n" for h in VENUE_HOSTS)
     write = subprocess.run(
         ["sudo", "tee", "-a", "/etc/hosts"],
         input=hosts_lines.encode(),
@@ -618,7 +602,7 @@ def cut_network(run_id: str) -> None:
             f"{write.stderr.decode(errors='replace').strip()[:160]}"
         )
         return
-    log(f"venue hosts blackholed to 127.0.0.1 for {CUT_SECONDS}s ({', '.join(cut_hosts)})")
+    log(f"venue hosts blackholed to 127.0.0.1 for {CUT_SECONDS}s ({', '.join(VENUE_HOSTS)})")
     OBSERVED["cut_seconds"] = CUT_SECONDS
     time.sleep(CUT_SECONDS)
     # Restore before judging anything: a press that leaves the runner unable to reach the venue would
@@ -905,22 +889,35 @@ def write_evidence() -> None:
 
 
 def _venue_note() -> str:
-    """Where this run's orders actually go, read from the code that dials the host.
+    """Where this run's orders actually go -- the same decision the adapter makes, not a third opinion.
 
-    This line used to print ``os.environ.get("ALPACA_PAPER_BASE_URL")``. Corrected 2026-12-19, because the
-    first version of this note claimed nothing in the repository reads that variable: ``src/config.py:94``
-    does read it into ``AlpacaCredentials.base_url``, and ``src/veda/adapters/factory.py:32-36`` drops it
-    there, so nothing dials with it -- the host is ``AlpacaAdapter.PAPER_TRADING_URL``, picked by the
-    adapter's ``paper=`` flag. Read into a struct nobody uses is what decorative means, which is register
-    entry F-8. A summary could therefore have printed a loopback URL for a run that had in fact
-    authenticated to the real host. An artifact may not print a string it is not using; the account
-    identity belongs beside this line as a venue read-back, not as a name asserted from a file.
+    Three revisions of this line were wrong in three different ways, so the reasoning is written where the code is.
+    The first printed ``os.environ.get("ALPACA_PAPER_BASE_URL")`` raw -- a string nothing was using. The second
+    printed ``AlpacaAdapter.PAPER_TRADING_URL`` through ``import veda``, which does not resolve when this file is
+    executed as a script (``sys.path[0]`` is ``scripts/ci``), so every real run printed "adapter constant
+    unreadable" beside a sentence the same change had made false. The third checked scheme and host locally, which
+    accepted a userinfo and a query the run itself refuses -- a note more permissive than the code it describes is
+    the decorative-field mistake again, one file over.
+
+    This version calls ``resolve_trading_base_url`` -- the one implementation of R1/R2 -- after putting the
+    repository root on ``sys.path``, the same handling ``venue_snapshot.py`` already uses for the same reason. It
+    prints an origin and nothing else, because a URL is where an operator might paste a token and this line lands
+    in a run summary; a refusal says which rule refused it, never what was refused.
     """
     try:
-        from veda.adapters.alpaca_adapter import AlpacaAdapter
-    except Exception as exc:  # say what could not be read rather than guess an endpoint
-        return f"adapter constant unreadable in this process ({type(exc).__name__})"
-    return f"{AlpacaAdapter.PAPER_TRADING_URL} (adapter constant, paper mode)"
+        repo_root = str(Path(__file__).resolve().parents[2])
+        if repo_root not in sys.path:
+            sys.path.insert(0, repo_root)
+        from src.veda.adapters.alpaca_adapter import resolve_trading_base_url
+    except ImportError as exc:
+        return f"trading origin unresolved in this process ({type(exc).__name__})"
+
+    claimed = os.environ.get("ALPACA_PAPER_BASE_URL") or None
+    try:
+        resolved = resolve_trading_base_url(paper=True, claimed=claimed)
+    except Exception:  # noqa: BLE001 - any refusal is reported the same way, without the value
+        return "a configured ALPACA_PAPER_BASE_URL this run would refuse (rule R2; the value is not printed)"
+    return f"{resolved} ({'configured' if claimed else 'default'} origin, paper mode)"
 
 
 def main() -> int:

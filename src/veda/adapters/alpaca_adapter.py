@@ -108,38 +108,44 @@ def resolve_trading_base_url(*, paper: bool, claimed: str | None = None) -> str:
 
     try:
         parsed = urlsplit(raw)
+        # `.port` is a property that raises for a non-numeric port, so it is read inside the same guard as the
+        # split. Letting it out turns a refusal into a bare ValueError, which every caller reads as a crash rather
+        # than as "this endpoint is not ours to dial" -- and the first version of this function did exactly that.
+        port = parsed.port
     except ValueError as exc:
         raise TradingEndpointRefused(
-            "the configured trading endpoint is not a parsable URL"
+            f"a trading endpoint was configured that cannot be read as an https origin; the only accepted value "
+            f"for this money class is {expected}"
         ) from exc
 
     scheme = (parsed.scheme or "").lower()
     host = (parsed.hostname or "").lower()
-    origin = f"{scheme}://{host}" if parsed.port is None else f"{scheme}://{host}:{parsed.port}"
 
     def refuse(why: str) -> TradingEndpointRefused:
-        # Origins, never the claimed string: this message is printed in CI logs, and a URL can carry a password in
-        # its userinfo or a token in its query.
         return TradingEndpointRefused(
-            f"the configured trading endpoint {origin or '(no host)'} is refused: {why}; the trading pair is sent "
-            f"in request headers, so the only accepted host is the venue's own for this money class "
-            f"({expected})"
+            f"the configured trading endpoint is refused ({why}); the trading pair is sent in request headers, "
+            f"so the only accepted value for this money class is {expected}, with or without its /v2 suffix. "
+            f"The refused value is not quoted here on purpose: a URL is where people put credentials, and this "
+            f"message is printed in logs."
         )
 
     if scheme != "https":
-        raise refuse(f"scheme {scheme or '(none)'} is not https")
+        # The reason names the *shape* that is wrong and never the value: an unparsable or schemeless string can be
+        # the secret itself (a bare token parses as a path, and a `foo:bar` string parses with scheme `foo`).
+        raise refuse("it is not an https origin")
     if parsed.username or parsed.password:
         raise refuse("it carries userinfo")
-    if parsed.port is not None:
+    if port is not None:
         raise refuse("it names a port")
     if parsed.path not in ("", "/"):
-        raise refuse(
-            f"it carries a path ({parsed.path!r}); the version segment is added by the client"
-        )
+        # No `parsed.path` here: a path is where a pasted token or a private segment ends up, and this message is
+        # logged. The review of the first version caught exactly this.
+        raise refuse("it carries a path; the version segment is added by the client")
     if parsed.query or parsed.fragment:
         raise refuse("it carries a query or fragment")
     if host != urlsplit(expected).hostname:
-        raise refuse(f"it is not the host for paper={paper}")
+        # The claimed host is not named either -- see the message-safety note above.
+        raise refuse("it is not the venue's own host for the declared money class")
     return expected
 
 
