@@ -33,9 +33,13 @@ import os
 import subprocess
 import sys
 import time
-import urllib.error
-import urllib.request
 from typing import Any
+
+# The one door every secret leaves through, one directory over. These scripts run as files, not as a package, so
+# the sibling import goes through the script's own directory.
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+import venue_http  # noqa: E402
 
 # The run's shape, in the log so nobody has to guess what was tested. The quantity is explicit and
 # small on purpose: the strategies' own defaults are 1 unit per order (sample_strategy.py:130) and
@@ -70,23 +74,20 @@ def dump(label: str, payload: Any) -> None:
 
 
 def api(method: str, path: str, body: dict[str, Any] | None = None) -> tuple[int, Any]:
-    """One call to the running service, authenticated the way the routes require."""
+    """One call to the running service, authenticated the way the routes require.
+
+    Through `venue_http` rather than `urlopen` because this carries our own service token: a redirect would carry it
+    to an origin nobody cleared, and `$BASE_URL` arriving from the environment does not clear an origin either
+    (rule R4, `docs/ENDPOINT_OVERRIDE_PLAN.md`).
+    """
     data = None if body is None else json.dumps(body).encode()
-    request = urllib.request.Request(
+    return venue_http.send(
         f"{BASE_URL}{path}",
-        method=method,
-        data=data,
+        cleared=venue_http.LOOPBACK_SERVICE,
         headers={"X-API-Key": TOKEN, "Content-Type": "application/json"},
+        method=method,
+        body=data,
     )
-    try:
-        with urllib.request.urlopen(request, timeout=30) as response:
-            return response.status, json.loads(response.read() or b"null")
-    except urllib.error.HTTPError as exc:
-        raw = exc.read()
-        try:
-            return exc.code, json.loads(raw or b"null")
-        except json.decoder.JSONDecodeError:
-            return exc.code, raw.decode(errors="replace")
 
 
 def venue(symbol: str | None = None) -> Any:

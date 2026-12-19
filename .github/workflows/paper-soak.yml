@@ -131,6 +131,11 @@ jobs:
           # The account is READ, not asserted: an earlier revision of this line printed the literal
           # "test-paper", which is a nickname on a dashboard someone may rename, and a nickname is not
           # evidence (CRED-6). account_id is what the venue says it is. One GET, no order, no cost.
+          # Why this one curl call stays outside scripts/ci/venue_http.py (rule R4 of
+          # docs/ENDPOINT_OVERRIDE_PLAN.md): it is shell, not Python, and it is already guarded twice -- curl without
+          # -L does not follow a redirect (measured against a local redirector: the target received no request), and
+          # the check below refuses to run when account_id comes back empty. Do not add -L here; a redirect would
+          # carry these two headers to an origin nobody cleared.
           echo "Authenticated from ALPACA_TEST_API_KEY (length ${#ALPACA_TEST_API_KEY}) / ALPACA_TEST_API_SECRET (length ${#ALPACA_TEST_API_SECRET})"
           ACCOUNT_JSON=$(curl -fsS -m 20 \
             -H "APCA-API-KEY-ID: $ALPACA_TEST_API_KEY" \
