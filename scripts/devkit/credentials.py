@@ -40,6 +40,11 @@ from dataclasses import dataclass
 from pathlib import Path
 
 PAPER_BASE_URL = "https://paper-api.alpaca.markets"
+#: The host a ``live`` profile would be aimed at. Copied rather than imported, because this file has to run
+#: without the service's dependencies installed; ``test_the_two_host_constants_agree_with_the_adapter``
+#: pins both of these to ``AlpacaAdapter.PAPER_TRADING_URL`` / ``LIVE_TRADING_URL``, so a rename on either
+#: side fails a test instead of drifting silently.
+LIVE_BASE_URL = "https://api.alpaca.markets"
 
 #: Owner placement ruling, 2026-12-18: the file lives on the disk bound to his machine, not inside the
 #: agent sandbox, so a sandbox rebuild does not cost him his keys and he can open it in an editor. The
@@ -66,6 +71,10 @@ SUPPORTED_VENUES = ("alpaca",)
 PAPER_MODE = "paper"
 LIVE_MODE = "live"
 SUPPORTED_MODES = (PAPER_MODE, LIVE_MODE)
+
+#: The host each mode dials. This is what a profile's optional ``endpoint`` field is checked against.
+MODE_BASE_URL = {PAPER_MODE: PAPER_BASE_URL, LIVE_MODE: LIVE_BASE_URL}
+
 
 PATH_ENV_VAR = "WEAVER_DEVKIT_CREDENTIALS"
 PROFILE_ENV_VAR = "WEAVER_DEVKIT_PROFILE"
@@ -186,9 +195,10 @@ def _assert_not_committable(source: Path) -> None:
 def _require_known_venue(name: str, entry: dict, source: Path) -> str:
     """Return the declared exchange, refusing one this repository cannot speak to.
 
-    This check has a consumer, which is what separates it from the base-url field we did not add: an
-    unknown value changes what the run believes it is talking to, so refusing it changes what the program
-    does. That is the test for whether a field in the file earns its place.
+    This check has a consumer, and that is the test every field in this file has to pass: an unknown value
+    changes what the run believes it is talking to, so refusing it changes what the program does. The
+    ``endpoint`` field passes the same test the same way -- not by being believed, but by refusing a value
+    that disagrees with its own ``mode`` (see :func:`_require_matching_endpoint`).
     """
     venue = str(entry.get("venue") or "").strip().lower()
     if not venue:
@@ -237,6 +247,42 @@ def _require_paper_mode(name: str, entry: dict, source: Path) -> str:
     return money_mode
 
 
+def _require_matching_endpoint(name: str, entry: dict, source: Path, money_mode: str) -> None:
+    """A profile may name its host in the file, but only if it names the one the code will dial.
+
+    The owner asked for the endpoint to be visible in the file (2026-12-19), and he is right that a
+    hostname the reader cannot see is information missing from a file whose whole job is to say which
+    account a run means. What stays refused is the inert version of that field: ``F-8`` in the register
+    records that the config layer's ``base_url`` is read by nothing -- ``src/veda/adapters/factory.py:32-36``
+    drops it before the adapter is built, and the adapter picks its host from the ``paper`` flag
+    (``alpaca_adapter.py:458``). A third copy of a hostname that nothing reads would be the next place to
+    paste something wrong, which is the defect class this file was built to remove.
+
+    So the field is allowed and is not decorative: filling it differently from the host ``mode`` selects
+    refuses the profile. A mistyped host stops a run out loud instead of quietly aiming it somewhere the
+    operator did not choose. Leaving it out is legal and prints the host in use.
+    """
+    claimed = entry.get("endpoint")
+    if claimed is None:
+        return
+    expected = MODE_BASE_URL[money_mode]
+    text = str(claimed).strip().rstrip("/").lower()
+    if not text.startswith("https://"):
+        raise CredentialError(
+            f'profile {name!r} in {source} has an "endpoint" that is not an https:// address. The value is '
+            f"not printed here on purpose (see the note below the refusal): a URL is a place people put "
+            f"credentials, and a key must not travel in the clear anyway."
+        )
+    if text != expected:
+        raise CredentialError(
+            f'profile {name!r} in {source} has an "endpoint" that is not the host mode "{money_mode}" '
+            f"dials ({expected}). The file does not choose the host -- mode does; this field is read to "
+            f"check it against the code, not to override it. Fix the field, or change the mode "
+            f"deliberately. The value in the file is not echoed: a URL is a place people put credentials, "
+            f"so a refusal about a host may not become the place a pasted secret is printed."
+        )
+
+
 def load(profile: str | None = None, path: str | os.PathLike[str] | None = None) -> Profile:
     source = resolve_path(path)
 
@@ -270,6 +316,7 @@ def load(profile: str | None = None, path: str | os.PathLike[str] | None = None)
 
     venue = _require_known_venue(name, entry, source)
     money_mode = _require_paper_mode(name, entry, source)
+    _require_matching_endpoint(name, entry, source, money_mode)
 
     # CRED-1 as a mechanic, not as prose: "the soak account is never an automation target" lived in the
     # ``what`` string, which this module prints and never reads, so ``--profile soak``,
@@ -334,11 +381,20 @@ def enter(profile_name: str, path: str | os.PathLike[str] | None = None) -> Prof
     data = _read_json(source) if source.exists() else {"default": profile_name, "profiles": {}}
     profiles = data.setdefault("profiles", {})
     entry = dict(profiles.get(profile_name) or {})
+    default_endpoint = PAPER_BASE_URL
     if entry:
         # An entry that already exists has to say what kind of account it is before we type anything
         # into it. A new one is created as paper for the simple reason that this tool has no other path.
         _require_known_venue(profile_name, entry, source)
-        _require_paper_mode(profile_name, entry, source)
+        # Every check on an existing entry happens before the first prompt. The values are typed into a
+        # hidden prompt and cannot be recovered from the terminal afterwards, so a profile that would be
+        # refused on load has to say so while the paste is still free -- and a refusal that crashed
+        # half-way through the prompts (the first version looked an un-normalised mode up in
+        # ``MODE_BASE_URL`` and raised ``KeyError`` for ``" PAPER "``) leaves him having typed a working
+        # pair into a file it did not write.
+        money_mode = _require_paper_mode(profile_name, entry, source)
+        _require_matching_endpoint(profile_name, entry, source, money_mode)
+        default_endpoint = MODE_BASE_URL[money_mode]
 
     key = getpass.getpass(f"api_key for profile '{profile_name}' (hidden): ").strip()
     secret = getpass.getpass(f"api_secret for profile '{profile_name}' (hidden): ").strip()
@@ -353,6 +409,11 @@ def enter(profile_name: str, path: str | os.PathLike[str] | None = None) -> Prof
             "what": entry.get("what") or profile_name,
             "venue": entry.get("venue") or SUPPORTED_VENUES[0],
             "mode": entry.get("mode") or PAPER_MODE,
+            # Written complete rather than left out, so a profile created here is one the owner can read
+            # without wondering what it points at. It is derived from the normalised mode, never from the
+            # raw field, and it stays checked on every later read: an ``endpoint`` that disagrees with its
+            # own ``mode`` is refused, not honoured.
+            "endpoint": entry.get("endpoint") or default_endpoint,
             "api_key": key,
             "api_secret": secret,
         }

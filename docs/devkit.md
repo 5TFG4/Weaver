@@ -7,11 +7,15 @@ the point.
 **What was deleted, and why it was not fixed.** This folder used to carry a fake-venue stack — `up.sh`,
 `down.sh`, `lib.sh`, `soak.sh`, `replay_tape.py` — that brought up a service against a loopback stand-in
 with dummy keys. It could not work and its own document admitted it: `ALPACA_PAPER_BASE_URL` was
-decorative, because **no code in this repository reads a base-url variable** — the endpoint comes from a
-class constant in `src/veda/adapters/alpaca_adapter.py`, selected by a `paper=` flag. So the stack that
-"pointed at a fake" would have reached the **real** host while holding dummy keys. Fixing it needed the
-`base_url` seam in `src/`, which was reviewed and never landed (F-8); guarding it would have added a
-check for a thing that should simply not exist. Deleted, no replacement, no new guard.
+decorative. Corrected 2026-12-19, because the sentence this paragraph carried was too strong — the variable
+**is** read, by `src/config.py:94`, into `AlpacaCredentials.base_url`; what is true is that **nothing dials
+with it**: `src/veda/adapters/factory.py:32-36` drops the field before the adapter is built, and the host
+comes from a class constant in `src/veda/adapters/alpaca_adapter.py` selected by a `paper=` flag
+(`:458`). Read into a struct nobody uses is still decorative — F-8's finding — and the consequence was
+unchanged: the stack that "pointed at a fake" would have reached the **real** host while holding dummy
+keys. Fixing it needed the `base_url` seam in `src/`, which was reviewed and never landed (F-8); guarding
+it would have added a check for a thing that should simply not exist. Deleted, no replacement, no new
+guard.
 
 A local run against the real paper account is the next increment. It has to load its credential through
 `credentials.py` — not by exporting `ALPACA_*` — and its artifact has to carry the account read-back
@@ -36,12 +40,17 @@ ours"), not a new coinage.
 | `soak` | `alpaca` | `paper` | absent | the account he reads results from. Never an automation target (CRED-1) |
 | `live` | `alpaca` | `live` | absent | real money, stored here by his ruling. This tool has no path that spends it |
 
-**There is no endpoint field, and no URL of any kind, in this file -- deliberately.** The owner asked for
-one, and the answer is that a URL here would have no consumer: nothing in `scripts/devkit` dials anything,
-so the field could only be transcribed wrong and then block a run nobody chose to stop. What you need to
-see is printed instead: `describe()` prints the endpoint actually handed to the readers (a constant,
-`PAPER_BASE_URL`), and a real run's artifact carries the `account_id` the venue read back. And the live
-host is not something this file can reach: what blocks money is `WEAVER_ALLOW_LIVE`, named in
+**An `endpoint` field is allowed per profile, and it is not allowed to be inert.** The owner asked for the
+venue's host to be visible in the file (2026-12-19), and he is right that a file whose job is to say which
+account a run means should not hide where it points. What stays refused is the decorative version — the
+shape F-8 documents for the config layer, where a base URL is read into a struct nothing uses. So the field
+is compared against the host its own `mode` dials (`MODE_BASE_URL`, pinned by a test to
+`AlpacaAdapter.PAPER_TRADING_URL` / `LIVE_TRADING_URL`): a profile whose `endpoint` disagrees with its
+`mode`, or names a plain-`http://` host, is refused before any value is read. Filling it wrong therefore
+stops a run out loud instead of quietly aiming one somewhere nobody chose — which is the only way a second
+copy of a hostname earns its place. Leaving it out is legal, and `describe()` prints the host actually in
+use; a real run's artifact carries the `account_id` the venue read back. The field cannot retarget a run:
+`mode` chooses the host, and what blocks money is `WEAVER_ALLOW_LIVE`, named in
 `docs/CREDENTIALS_AND_ACCOUNTS.md` CRED-7, which nothing in this repository sets.
 
 **The `devkit_may_trade` mark is CRED-1 as a mechanic, not as prose.** Before it existed, "soak is never
@@ -51,10 +60,16 @@ the ruling protects. Now the absence of the mark refuses selection **before any 
 refusal names the ruling it carries. Save a pair into `soak` whenever you like — saving and selecting are
 different acts.
 
-The loader also: never takes a value from the environment (a parent shell's `ALPACA_*` cannot override
-the file); treats the paper endpoint as a constant; refuses a file that is group- or world-readable, a
-profile that omits its `venue`, an empty value, and a file inside a path git would commit; prints only
-lengths and labels, never values; and does not echo the offending line when the JSON is malformed.
+The loader also: never takes a value from the environment (a parent shell's `ALPACA_*` cannot override the
+file); checks a declared `endpoint` against the constant its `mode` dials and refuses a disagreement —
+naming the expected host and never the value in the file, because a URL is a place people put credentials
+and a refusal must not become the place a pasted secret is printed; refuses a file that is group- or
+world-readable, a profile that omits its `venue`, an empty value, and a file inside a path git would
+commit; prints only lengths and labels, never values; and does not echo the offending line when the JSON is
+malformed. `--enter` runs the `venue`, `mode` and `endpoint` checks on an existing profile **before** the
+first hidden prompt, so a profile that could never be loaded never costs a paste. Saving and selecting stay
+different acts: `--enter soak` is allowed and still refuses to load, because CRED-1's mark is about trading,
+not about who may type a value into a slot.
 
 ## Commands
 
