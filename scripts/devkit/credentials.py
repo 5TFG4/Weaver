@@ -37,11 +37,12 @@ PAPER_BASE_URL = "https://paper-api.alpaca.markets"
 
 #: Owner placement ruling, 2026-12-18: the file lives on the disk bound to his machine, not inside the
 #: agent sandbox, so a sandbox rebuild does not cost him his keys and he can open it in an editor. The
-#: path is odd on purpose -- ``/d/Projects/lattice/anchor`` is the one host-backed share mounted into
-#: this sandbox, so a weaver folder has to hang off it. From Windows the same file reads
-#: ``D:\\Projects\\lattice\\anchor\\weaver\\credentials.json``. Any other box points at its own file
-#: with ``WEAVER_DEVKIT_CREDENTIALS`` rather than editing this constant.
-MACHINE_DEFAULT_PATH = "/d/Projects/lattice/anchor/weaver/credentials.json"
+#: path is odd on purpose -- ``/d/Projects/lattice/anchor/.weaver/`` is the one folder that holds every
+#: credential on this box, the same directory the owner's own files (D-9) sit in, on the one host-backed
+#: share mounted here, so a container rebuild spares it. From Windows the same file reads
+#: ``D:\\Projects\\lattice\\anchor\\.weaver\\credentials.devkit.json``. Any other box points at its own
+#: file with ``WEAVER_DEVKIT_CREDENTIALS`` rather than editing this constant.
+MACHINE_DEFAULT_PATH = "/d/Projects/lattice/anchor/.weaver/credentials.devkit.json"
 
 #: The only account type this tool will touch. The type is a field in the file, not a hint in a name:
 #: this repository already has a case where a variable named ``ALPACA_PAPER_*`` carried the disposable
